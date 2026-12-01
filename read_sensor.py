@@ -3,18 +3,19 @@
 Dedicated Calibrated Single-Sensor Reader & Logger
 
 Allows selecting and monitoring only one sensor at a time (pH, Dissolved Oxygen,
-Salinity, Main Tank Temperature, or Mixing Tank Temperature), applies the calibrated
-slope and offset equations to live analog voltage readings, logs the calibrated output
-with timestamps into a dedicated SQLite database, and prints live readings and
-statistical summaries to the terminal.
+Salinity, Main Tank Temperature, Mixing Tank Temperature, or Heating Tank Temperature),
+applies the calibrated slope and offset equations to live analog voltage readings, logs
+the calibrated output with timestamps into a dedicated SQLite database, and prints live
+readings and statistical summaries to the terminal.
 
 Calibrated Equations Applied:
-  - pH:          y = (-6.41401) * voltage + 17.29167
-  - DO:          y = 5.93086 * voltage + 0.3273368
-  - Salinity:    live_v25 = ((voltage - 0.00255) / (1.0 + 0.02 * (live_temp - 25.0))) + 0.00255
-                 y = 38.265306 * (live_v25 - 0.00255)
-  - Temp:        Direct Main Tank DS18B20 digital read (accurate as-is, no calibration needed)
-  - Mixing Temp: Direct Mixing Tank DS18B20 digital read (accurate as-is, no calibration needed)
+  - pH:           y = (-6.41401) * voltage + 17.29167
+  - DO:           y = 5.93086 * voltage + 0.3273368
+  - Salinity:     live_v25 = ((voltage - 0.00255) / (1.0 + 0.02 * (live_temp - 25.0))) + 0.00255
+                  y = 38.265306 * (live_v25 - 0.00255)
+  - Temp:         Direct Main Tank DS18B20 digital read (accurate as-is, no calibration needed)
+  - Mixing Temp:  Direct Mixing Tank DS18B20 digital read (accurate as-is, no calibration needed)
+  - Heating Temp: Direct Heating Tank DS18B20 digital read (accurate as-is, no calibration needed)
 """
 
 import argparse
@@ -108,7 +109,16 @@ SENSOR_METADATA = {
         "max": 60.0,
         "sim_range": (25.5, 27.5),
     },
+    "heating_temp": {
+        "name": "Heating Tank Temperature (DS18B20)",
+        "unit": "°C",
+        "min": 0.0,
+        "max": 60.0,
+        "sim_range": (35.0, 42.0),
+    },
 }
+
+TEMP_SENSOR_KEYS = ("temp", "mixing_temp", "heating_temp")
 
 # Sensor alias mapping
 SENSOR_ALIASES = {
@@ -135,6 +145,15 @@ SENSOR_ALIASES = {
     "temp_mixing_tank": "mixing_temp",
     "mixing_ds18b20": "mixing_temp",
     "ds18b20_mixing": "mixing_temp",
+    "6": "heating_temp",
+    "heating_temp": "heating_temp",
+    "temp_heating": "heating_temp",
+    "heating": "heating_temp",
+    "heater_temp": "heating_temp",
+    "heating_tank_temp": "heating_temp",
+    "temp_heating_tank": "heating_temp",
+    "heating_ds18b20": "heating_temp",
+    "ds18b20_heating": "heating_temp",
 }
 
 
@@ -177,7 +196,9 @@ class CalibratedSensorReader:
         k = str(key).strip().lower()
         if k in SENSOR_ALIASES:
             return SENSOR_ALIASES[k]
-        raise ValueError(f"Unknown sensor '{key}'. Available options: ph, do, salinity, temp, mixing_temp")
+        raise ValueError(
+            f"Unknown sensor '{key}'. Available options: ph, do, salinity, temp, mixing_temp, heating_temp"
+        )
 
     def _init_db(self):
         """Initializes the dedicated SQLite database and table."""
@@ -216,7 +237,7 @@ class CalibratedSensorReader:
             self.is_hardware_available = False
             return
 
-        if self.sensor_key in ("temp", "mixing_temp"):
+        if self.sensor_key in TEMP_SENSOR_KEYS:
             ts = get_temp_sensor_service()
             if not ts:
                 self.is_hardware_available = False
@@ -231,6 +252,10 @@ class CalibratedSensorReader:
                     name = "Mixing Tank DS18B20"
                     expected_default = ts.MIXING_TANK_DEVICE_FILE
                     target_file = ts.resolve_mixing_tank_device_file(self.device_id)
+                elif self.sensor_key == "heating_temp":
+                    name = "Heating Tank DS18B20"
+                    expected_default = ts.HEATING_TANK_DEVICE_FILE
+                    target_file = ts.resolve_heating_tank_device_file(self.device_id)
                 else:
                     name = "Main Tank DS18B20"
                     expected_default = ts.MAIN_TANK_DEVICE_FILE
@@ -281,7 +306,7 @@ class CalibratedSensorReader:
 
     def read_live_raw(self) -> float:
         """Reads raw voltage from ADC, or temperature from DS18B20."""
-        if self.sensor_key in ("temp", "mixing_temp"):
+        if self.sensor_key in TEMP_SENSOR_KEYS:
             if self.is_hardware_available and getattr(self, "device_file", None):
                 try:
                     ts = get_temp_sensor_service()
@@ -350,7 +375,7 @@ class CalibratedSensorReader:
             val = max(self.meta["min"], min(self.meta["max"], val))
             return round(val, 2), live_temp
 
-        if self.sensor_key in ("temp", "mixing_temp"):
+        if self.sensor_key in TEMP_SENSOR_KEYS:
             return round(raw_val, 2), None
 
         return round(raw_val, 2), None
@@ -410,7 +435,7 @@ class CalibratedSensorReader:
                 f"Raw Voltage: {raw_val:.4f} V | Calibrated Salinity: {cal_val:5.2f} {unit}{t_str} | "
                 f"DB ID: {reading_id}"
             )
-        elif self.sensor_key in ("temp", "mixing_temp"):
+        elif self.sensor_key in TEMP_SENSOR_KEYS:
             f_val = (cal_val * 9.0 / 5.0) + 32.0
             print(
                 f"{mode_tag} #{sample_num:03d} | {timestamp} | "
@@ -454,7 +479,7 @@ class CalibratedSensorReader:
             print(f"Output Spread (Max - Min): {spread:.2f} {unit}")
             print(f"Standard Deviation       : {std_dev:.4f} {unit}")
 
-            if self.sensor_key not in ("temp", "mixing_temp"):
+            if self.sensor_key not in TEMP_SENSOR_KEYS:
                 avg_raw = sum(self.session_raw_readings) / count
                 print(f"Average Raw Voltage      : {avg_raw:.4f} V")
         print("=" * 75)
@@ -480,7 +505,7 @@ class CalibratedSensorReader:
         print(f"          CALIBRATED {self.meta['name'].upper()} MONITOR")
         print("=" * 75)
         print(f"Sensor        : {self.meta['name']} (Key: {self.sensor_key})")
-        if self.sensor_key in ("temp", "mixing_temp"):
+        if self.sensor_key in TEMP_SENSOR_KEYS:
             dev_str = getattr(self, "device_file", None)
             dev_name = dev_str.parent.name if dev_str else "N/A"
             print(f"1-Wire Device : {dev_name}")
@@ -558,13 +583,13 @@ def view_history(db_path: Path, sensor: str | None = None, limit: int = 50):
     print("=" * 85)
     print(f"   RECENT CALIBRATED READINGS (Last {len(rows)} from {db_path.name})")
     print("=" * 85)
-    print(f"{'ID':<6} | {'Timestamp':<19} | {'Sensor':<10} | {'Raw':<10} | {'Calibrated Output':<20} | Notes")
+    print(f"{'ID':<6} | {'Timestamp':<19} | {'Sensor':<12} | {'Raw':<10} | {'Calibrated Output':<20} | Notes")
     print("-" * 85)
     for row in reversed(rows):
         notes = row["notes"] or ""
         cal_str = f"{row['calibrated_value']:.2f} {row['unit']}"
-        raw_str = f"{row['raw_value']:.4f}V" if row["sensor"] not in ("temp", "mixing_temp") else f"{row['raw_value']:.2f}°C"
-        print(f"{row['id']:<6} | {row['timestamp']:<19} | {row['sensor']:<10} | {raw_str:<10} | {cal_str:<20} | {notes}")
+        raw_str = f"{row['raw_value']:.4f}V" if row["sensor"] not in TEMP_SENSOR_KEYS else f"{row['raw_value']:.2f}°C"
+        print(f"{row['id']:<6} | {row['timestamp']:<19} | {row['sensor']:<12} | {raw_str:<10} | {cal_str:<20} | {notes}")
     print("=" * 85)
 
 
@@ -614,6 +639,7 @@ def interactive_select_sensor() -> str:
     detected = []
     main_status = ""
     mixing_status = ""
+    heating_status = ""
     ts = get_temp_sensor_service()
     if ts:
         try:
@@ -636,6 +662,19 @@ def interactive_select_sensor() -> str:
                     mixing_status = f" [AUTO-RESOLVE: {detected[0]}]"
                 else:
                     mixing_status = " [CONFIGURED]"
+
+            if ts.HEATING_TANK_DEVICE_FILE and ts.HEATING_TANK_DEVICE_FILE.exists():
+                heating_status = f" [ONLINE: {ts.HEATING_TANK_DEVICE_FILE.parent.name}]"
+            else:
+                heat_cand = [
+                    d
+                    for d in detected
+                    if d not in (ts.MAIN_TANK_DEVICE_FILE.parent.name, ts.MIXING_TANK_DEVICE_FILE.parent.name)
+                ]
+                if heat_cand:
+                    heating_status = f" [AUTO-RESOLVE: {heat_cand[0]}]"
+                else:
+                    heating_status = " [CONFIGURED]"
         except Exception:
             pass
 
@@ -648,21 +687,26 @@ def interactive_select_sensor() -> str:
     print("  3) Salinity / EC (Channel 1, Temp Compensated)")
     print(f"  4) Temperature (Main Tank DS18B20){main_status}")
     print(f"  5) Temperature (Mixing Tank DS18B20){mixing_status}")
+    print(f"  6) Temperature (Heating Tank DS18B20){heating_status}")
     if detected:
         print(f"  --> 1-Wire device(s) online: {', '.join(detected)}")
     print("=" * 65)
     while True:
         try:
-            choice = input("Enter choice [1-5 or name] (default: 1): ").strip()
+            choice = input("Enter choice [1-6 or name] (default: 1): ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\nExiting.")
             sys.exit(0)
 
         if not choice:
             return "ph"
-        if choice in SENSOR_ALIASES:
-            return SENSOR_ALIASES[choice]
-        print(f"Invalid selection '{choice}'. Please enter 1, 2, 3, 4, 5, or sensor name (ph, do, salinity, temp, mixing_temp).")
+        choice_lower = choice.lower()
+        if choice_lower in SENSOR_ALIASES:
+            return SENSOR_ALIASES[choice_lower]
+        print(
+            f"Invalid selection '{choice}'. Please enter 1, 2, 3, 4, 5, 6, or sensor name "
+            "(ph, do, salinity, temp, mixing_temp, heating_temp)."
+        )
 
 
 def main():
@@ -673,7 +717,7 @@ def main():
         "--sensor",
         type=str,
         default=None,
-        help="Sensor to read: 'ph', 'do', 'salinity', 'temp', or 'mixing_temp' (if omitted, prompts interactively)",
+        help="Sensor to read: 'ph', 'do', 'salinity', 'temp', 'mixing_temp', or 'heating_temp' (if omitted, prompts interactively)",
     )
     parser.add_argument(
         "--device-id",

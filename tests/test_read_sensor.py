@@ -42,6 +42,12 @@ class TestCalibratedSensorReader(unittest.TestCase):
         self.assertEqual(CalibratedSensorReader._normalize_sensor_key("temp_mixing"), "mixing_temp")
         self.assertEqual(CalibratedSensorReader._normalize_sensor_key("mixing"), "mixing_temp")
         self.assertEqual(CalibratedSensorReader._normalize_sensor_key("mixing_tank_temp"), "mixing_temp")
+        self.assertEqual(CalibratedSensorReader._normalize_sensor_key("6"), "heating_temp")
+        self.assertEqual(CalibratedSensorReader._normalize_sensor_key("heating_temp"), "heating_temp")
+        self.assertEqual(CalibratedSensorReader._normalize_sensor_key("temp_heating"), "heating_temp")
+        self.assertEqual(CalibratedSensorReader._normalize_sensor_key("heating"), "heating_temp")
+        self.assertEqual(CalibratedSensorReader._normalize_sensor_key("heater_temp"), "heating_temp")
+        self.assertEqual(CalibratedSensorReader._normalize_sensor_key("heating_tank_temp"), "heating_temp")
 
         with self.assertRaises(ValueError):
             CalibratedSensorReader._normalize_sensor_key("invalid_sensor")
@@ -186,6 +192,87 @@ class TestCalibratedSensorReader(unittest.TestCase):
         self.assertEqual(reader.device_file.parent.name, "28-999999999999")
         self.assertEqual(reader.read_live_raw(), 24.50)
         reader.close()
+
+    def test_heating_temp_sensor_reading(self):
+        reader = CalibratedSensorReader(
+            sensor_key="heating_temp",
+            db_path=self.db_path,
+            simulate=True,
+        )
+        val, t = reader.calculate_calibrated_value(39.75)
+        self.assertEqual(val, 39.75)
+        self.assertIsNone(t)
+        self.assertEqual(reader.meta["name"], "Heating Tank Temperature (DS18B20)")
+        reader.close()
+
+    @patch("app.services.temp_sensor.read_ds18b20")
+    @patch("app.services.temp_sensor.is_w1_sensor_available")
+    def test_heating_temp_hardware_read(self, mock_available, mock_read):
+        mock_available.return_value = True
+        mock_read.return_value = 40.25
+        reader = CalibratedSensorReader(
+            sensor_key="heating_temp",
+            db_path=self.db_path,
+            simulate=False,
+        )
+        self.assertTrue(reader.is_hardware_available)
+        raw_val = reader.read_live_raw()
+        self.assertEqual(raw_val, 40.25)
+        cal_val, t_comp = reader.calculate_calibrated_value(raw_val)
+        self.assertEqual(cal_val, 40.25)
+        self.assertIsNone(t_comp)
+        reader.close()
+
+    @patch("app.services.temp_sensor.discover_w1_sensors")
+    @patch("app.services.temp_sensor.is_w1_sensor_available")
+    @patch("app.services.temp_sensor.read_ds18b20")
+    def test_heating_temp_autodiscover(self, mock_read, mock_available, mock_discover):
+        mock_discover.return_value = ["28-000000b197bd", "28-000000b260f4", "28-012033445577"]
+        mock_available.return_value = True
+        mock_read.return_value = 38.60
+        reader = CalibratedSensorReader(
+            sensor_key="heating_temp",
+            db_path=self.db_path,
+            simulate=False,
+        )
+        self.assertTrue(reader.is_hardware_available)
+        self.assertEqual(reader.device_file.parent.name, "28-012033445577")
+        self.assertEqual(reader.read_live_raw(), 38.60)
+        reader.close()
+
+    @patch("app.services.temp_sensor.is_w1_sensor_available")
+    @patch("app.services.temp_sensor.read_ds18b20")
+    def test_heating_temp_custom_device_id(self, mock_read, mock_available):
+        mock_available.return_value = True
+        mock_read.return_value = 41.10
+        reader = CalibratedSensorReader(
+            sensor_key="heating_temp",
+            device_id="28-888888888888",
+            db_path=self.db_path,
+            simulate=False,
+        )
+        self.assertTrue(reader.is_hardware_available)
+        self.assertEqual(reader.device_file.parent.name, "28-888888888888")
+        self.assertEqual(reader.read_live_raw(), 41.10)
+        reader.close()
+
+    def test_heating_temp_view_history_formatting(self):
+        reader = CalibratedSensorReader(
+            sensor_key="heating_temp",
+            db_path=self.db_path,
+            notes="Heating Tank Test",
+            simulate=True,
+        )
+        reader.record_reading(raw_val=39.50, cal_val=39.50, timestamp="2026-11-05 12:00:00")
+        reader.close()
+
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            view_history(self.db_path, sensor="heating_temp")
+        output = buf.getvalue()
+        self.assertIn("heating_temp", output)
+        self.assertIn("39.50°C", output)
+        self.assertNotIn("39.5000V", output)
 
     def test_db_recording_and_reset(self):
         reader = CalibratedSensorReader(
