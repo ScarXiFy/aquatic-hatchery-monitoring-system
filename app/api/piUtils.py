@@ -47,8 +47,12 @@ coolingValveDirPin = coolValveDirPin
 coolingValvePulPin = coolValvePulPin
 
 # Stepper valve parameters
-VALVE_STEP_AMOUNT = 178
-VALVE_STEPS = 178
+VALVE_STEP_AMOUNT = 118
+VALVE_STEPS = 118
+HEAT_VALVE_STEP_AMOUNT = 118
+HEAT_VALVE_STEPS = 118
+COOL_VALVE_STEP_AMOUNT = 114
+COOL_VALVE_STEPS = 114
 VALVE_STEP_DELAY = 0.001
 
 # Water source valve pin
@@ -104,6 +108,10 @@ except ImportError:
 
 CW = GPIO.HIGH if isRpiPresent else 1
 CCW = GPIO.LOW if isRpiPresent else 0
+HEAT_VALVE_CLOSE_DIR = GPIO.HIGH if isRpiPresent else 1   # dir=1 to close heat valve
+HEAT_VALVE_OPEN_DIR = GPIO.LOW if isRpiPresent else 0     # dir=0 to open heat valve
+COOL_VALVE_OPEN_DIR = GPIO.HIGH if isRpiPresent else 1    # dir=1 to open cooling valve
+COOL_VALVE_CLOSE_DIR = GPIO.LOW if isRpiPresent else 0    # dir=0 to close cooling valve
 MOTOR_ENABLE = GPIO.LOW if isRpiPresent else 0
 MOTOR_DISABLE = GPIO.HIGH if isRpiPresent else 1
 
@@ -538,11 +546,11 @@ def setRpiCoolingValve(isOpen: bool):
     global coolingValveOpen
     if isOpen == coolingValveOpen:
         return
-    direction = CCW if isOpen else CW
-    action_str = "OPENING (CCW)" if isOpen else "CLOSING (CW)"
-    print(f"[RPI] cooling valve stepper -> {action_str} {VALVE_STEP_AMOUNT} steps (state: {'OPEN' if isOpen else 'CLOSED'})")
+    direction = COOL_VALVE_OPEN_DIR if isOpen else COOL_VALVE_CLOSE_DIR
+    action_str = "OPENING (dir=1, CW)" if isOpen else "CLOSING (dir=0, CCW)"
+    print(f"[RPI] cooling valve stepper -> {action_str} {COOL_VALVE_STEP_AMOUNT} steps (state: {'OPEN' if isOpen else 'CLOSED'})")
     if isRpiPresent and GPIO is not None:
-        _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, VALVE_STEP_AMOUNT)
+        _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, COOL_VALVE_STEP_AMOUNT)
     coolingValveOpen = isOpen
     if isOpen:
         _schedule_cooling_pump_after_valve_open()
@@ -558,8 +566,8 @@ def setRpiHeatingValve(isOpen: bool):
     global heatingValveOpen
     if isOpen == heatingValveOpen:
         return
-    direction = CCW if isOpen else CW
-    action_str = "OPENING (CCW)" if isOpen else "CLOSING (CW)"
+    direction = HEAT_VALVE_OPEN_DIR if isOpen else HEAT_VALVE_CLOSE_DIR
+    action_str = "OPENING (dir=0, CCW)" if isOpen else "CLOSING (dir=1, CW)"
     print(f"[RPI] heating valve stepper -> {action_str} {VALVE_STEP_AMOUNT} steps (state: {'OPEN' if isOpen else 'CLOSED'})")
     if isRpiPresent and GPIO is not None:
         _step_valve_motor(heatValveEnablePin, heatValveDirPin, heatValvePulPin, direction, VALVE_STEP_AMOUNT)
@@ -608,9 +616,9 @@ def setDummyCoolingValve(isOpen: bool):
         save_motor_state("cooling_valve", 1 if isOpen else 0)
     except Exception:
         pass
-    direction_str = "CCW" if isOpen else "CW"
+    direction_str = "dir=1, CW" if isOpen else "dir=0, CCW"
     action_str = "OPEN" if isOpen else "CLOSED"
-    print(f"[DUMMY] cooling valve stepper -> {action_str} ({direction_str}, {VALVE_STEP_AMOUNT} steps)")
+    print(f"[DUMMY] cooling valve stepper -> {action_str} ({direction_str}, {COOL_VALVE_STEP_AMOUNT} steps)")
 
 def setDummyHeatingSystem(active: bool):
     global heatingSystemActive
@@ -632,7 +640,7 @@ def setDummyHeatingValve(isOpen: bool):
         save_motor_state("heating_valve", 1 if isOpen else 0)
     except Exception:
         pass
-    direction_str = "CCW" if isOpen else "CW"
+    direction_str = "dir=0, CCW" if isOpen else "dir=1, CW"
     action_str = "OPEN" if isOpen else "CLOSED"
     print(f"[DUMMY] heating valve stepper -> {action_str} ({direction_str}, {VALVE_STEP_AMOUNT} steps)")
 
@@ -1817,8 +1825,8 @@ def _apply_maintenance_heating_valve(is_open: bool):
     state = bool(is_open)
     if state == _maintenance_components["heating_valve"]:
         return
-    direction = CCW if state else CW
-    action_str = "OPEN (CCW)" if state else "CLOSED (CW)"
+    direction = HEAT_VALVE_OPEN_DIR if state else HEAT_VALVE_CLOSE_DIR
+    action_str = "OPEN (dir=0, CCW)" if state else "CLOSED (dir=1, CW)"
     if isRpiPresent and GPIO is not None:
         print(f"[MAINTENANCE][RPI] heating valve stepper -> {action_str} {VALVE_STEP_AMOUNT} steps")
         _step_valve_motor(heatValveEnablePin, heatValveDirPin, heatValvePulPin, direction, VALVE_STEP_AMOUNT)
@@ -1836,13 +1844,13 @@ def _apply_maintenance_cooling_valve(is_open: bool):
     state = bool(is_open)
     if state == _maintenance_components["cooling_valve"]:
         return
-    direction = CCW if state else CW
-    action_str = "OPEN (CCW)" if state else "CLOSED (CW)"
+    direction = COOL_VALVE_OPEN_DIR if state else COOL_VALVE_CLOSE_DIR
+    action_str = "OPEN (dir=1, CW)" if state else "CLOSED (dir=0, CCW)"
     if isRpiPresent and GPIO is not None:
-        print(f"[MAINTENANCE][RPI] cooling valve stepper -> {action_str} {VALVE_STEP_AMOUNT} steps")
-        _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, VALVE_STEP_AMOUNT)
+        print(f"[MAINTENANCE][RPI] cooling valve stepper -> {action_str} {COOL_VALVE_STEP_AMOUNT} steps")
+        _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, COOL_VALVE_STEP_AMOUNT)
     else:
-        print(f"[MAINTENANCE][DUMMY] cooling valve stepper -> {action_str} {VALVE_STEP_AMOUNT} steps")
+        print(f"[MAINTENANCE][DUMMY] cooling valve stepper -> {action_str} {COOL_VALVE_STEP_AMOUNT} steps")
     _maintenance_components["cooling_valve"] = state
     try:
         from app.models import save_motor_state

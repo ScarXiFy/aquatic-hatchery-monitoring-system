@@ -204,7 +204,7 @@ class TestMainValve(unittest.TestCase):
             mock_gpio.output.assert_any_call(26, mock_gpio.LOW)
 
     def test_rpi_stepper_motor_valves_control(self):
-        """Test RPi GPIO output for heating and cooling stepper valves (178 steps, CCW=open, CW=close)."""
+        """Test RPi GPIO output for heating (118 steps, dir=0 open/dir=1 close) and cooling (114 steps, dir=1 open/dir=0 close) stepper valves."""
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
         mock_gpio.LOW = 0
@@ -218,40 +218,40 @@ class TestMainValve(unittest.TestCase):
              patch.object(piUtils, "CCW", 0), \
              patch("time.sleep", return_value=None):
 
-            # 1. Open Cooling Valve (CCW = 0, 178 pulses on pul=23, enable=25, dir=24)
+            # 1. Open Cooling Valve (dir = 1, 114 pulses on pul=23, enable=25, dir=24)
             piUtils.setRpiCoolingValve(True)
             self.assertTrue(piUtils.coolingValveOpen)
             mock_gpio.output.assert_any_call(25, 0)   # enable LOW
-            mock_gpio.output.assert_any_call(24, 0)   # dir CCW
+            mock_gpio.output.assert_any_call(24, 1)   # dir=1 to open
             pul_23_calls = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(23, 1)]
-            self.assertEqual(len(pul_23_calls), 178)
+            self.assertEqual(len(pul_23_calls), 114)
 
-            # 2. Close Cooling Valve (CW = 1, 178 pulses on pul=23)
+            # 2. Close Cooling Valve (dir = 0, 114 pulses on pul=23)
             mock_gpio.reset_mock()
             piUtils.setRpiCoolingValve(False)
             self.assertFalse(piUtils.coolingValveOpen)
             mock_gpio.output.assert_any_call(25, 0)   # enable LOW
-            mock_gpio.output.assert_any_call(24, 1)   # dir CW
+            mock_gpio.output.assert_any_call(24, 0)   # dir=0 to close
             pul_23_close = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(23, 1)]
-            self.assertEqual(len(pul_23_close), 178)
+            self.assertEqual(len(pul_23_close), 114)
 
-            # 3. Open Heating Valve (CCW = 0, 178 pulses on pul=19, enable=6, dir=13)
+            # 3. Open Heating Valve (dir = 0, 118 pulses on pul=19, enable=6, dir=13)
             mock_gpio.reset_mock()
             piUtils.setRpiHeatingValve(True)
             self.assertTrue(piUtils.heatingValveOpen)
             mock_gpio.output.assert_any_call(6, 0)    # enable LOW
-            mock_gpio.output.assert_any_call(13, 0)   # dir CCW
+            mock_gpio.output.assert_any_call(13, 0)   # dir=0 to open
             pul_19_calls = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(19, 1)]
-            self.assertEqual(len(pul_19_calls), 178)
+            self.assertEqual(len(pul_19_calls), 118)
 
-            # 4. Close Heating Valve (CW = 1, 178 pulses on pul=19)
+            # 4. Close Heating Valve (dir = 1, 118 pulses on pul=19)
             mock_gpio.reset_mock()
             piUtils.setRpiHeatingValve(False)
             self.assertFalse(piUtils.heatingValveOpen)
             mock_gpio.output.assert_any_call(6, 0)    # enable LOW
-            mock_gpio.output.assert_any_call(13, 1)   # dir CW
+            mock_gpio.output.assert_any_call(13, 1)   # dir=1 to close
             pul_19_close = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(19, 1)]
-            self.assertEqual(len(pul_19_close), 178)
+            self.assertEqual(len(pul_19_close), 118)
 
     def test_api_route_controls_main_valve(self):
         """Test POST /api/controls/valves/main endpoint."""

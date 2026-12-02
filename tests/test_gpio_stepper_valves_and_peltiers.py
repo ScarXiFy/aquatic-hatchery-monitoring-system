@@ -42,9 +42,17 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
         self.assertEqual(piUtils.coolValveDirPin, 24)
         self.assertEqual(piUtils.coolValvePulPin, 23)
 
-        # Stepper configuration: 178 steps
-        self.assertEqual(piUtils.VALVE_STEP_AMOUNT, 178)
-        self.assertEqual(piUtils.VALVE_STEPS, 178)
+        # Stepper configuration: 118 steps (heating), 114 steps (cooling)
+        self.assertEqual(piUtils.VALVE_STEP_AMOUNT, 118)
+        self.assertEqual(piUtils.VALVE_STEPS, 118)
+        self.assertEqual(piUtils.HEAT_VALVE_STEP_AMOUNT, 118)
+        self.assertEqual(piUtils.HEAT_VALVE_STEPS, 118)
+        self.assertEqual(piUtils.COOL_VALVE_STEP_AMOUNT, 114)
+        self.assertEqual(piUtils.COOL_VALVE_STEPS, 114)
+        self.assertEqual(piUtils.HEAT_VALVE_CLOSE_DIR, 1)
+        self.assertEqual(piUtils.HEAT_VALVE_OPEN_DIR, 0)
+        self.assertEqual(piUtils.COOL_VALVE_OPEN_DIR, 1)
+        self.assertEqual(piUtils.COOL_VALVE_CLOSE_DIR, 0)
 
         # Peltier pins: all 8
         expected_peltiers = {14, 15, 7, 1, 12, 16, 20, 21}
@@ -109,8 +117,8 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
     def test_cooling_valve_stepper_open_ccw_and_close_cw(self):
         """
         Verify cooling stepper motor valve:
-        - Opens with 178 steps CCW (counterclockwise)
-        - Closes with 178 steps CW (clockwise)
+        - Opens with 114 steps (dir=1)
+        - Closes with 114 steps (dir=0)
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -124,27 +132,27 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
              patch.object(piUtils, "CCW", 0), \
              patch("time.sleep", return_value=None):
 
-            # Open cooling valve (CCW, 178 steps)
+            # Open cooling valve (dir=1, 114 steps)
             piUtils.setRpiCoolingValve(True)
             self.assertTrue(piUtils.coolingValveOpen)
             mock_gpio.output.assert_any_call(25, 0)  # enable pin LOW
-            mock_gpio.output.assert_any_call(24, 0)  # dir pin CCW
+            mock_gpio.output.assert_any_call(24, 1)  # dir=1 to open
             pulses_open = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(23, 1)]
-            self.assertEqual(len(pulses_open), 178)
+            self.assertEqual(len(pulses_open), 114)
 
             # Redundant open call should not step motor again
             mock_gpio.reset_mock()
             piUtils.setRpiCoolingValve(True)
             self.assertEqual(len(mock_gpio.output.call_args_list), 0)
 
-            # Close cooling valve (CW, 178 steps)
+            # Close cooling valve (dir=0, 114 steps)
             mock_gpio.reset_mock()
             piUtils.setRpiCoolingValve(False)
             self.assertFalse(piUtils.coolingValveOpen)
             mock_gpio.output.assert_any_call(25, 0)  # enable pin LOW
-            mock_gpio.output.assert_any_call(24, 1)  # dir pin CW
+            mock_gpio.output.assert_any_call(24, 0)  # dir=0 to close
             pulses_close = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(23, 1)]
-            self.assertEqual(len(pulses_close), 178)
+            self.assertEqual(len(pulses_close), 114)
 
             # Redundant close call should not step motor again
             mock_gpio.reset_mock()
@@ -154,8 +162,8 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
     def test_heating_valve_stepper_open_ccw_and_close_cw(self):
         """
         Verify heating stepper motor valve:
-        - Opens with 178 steps CCW (counterclockwise)
-        - Closes with 178 steps CW (clockwise)
+        - Opens with 118 steps (dir=0)
+        - Closes with 118 steps (dir=1)
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -169,27 +177,27 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
              patch.object(piUtils, "CCW", 0), \
              patch("time.sleep", return_value=None):
 
-            # Open heating valve (CCW, 178 steps)
+            # Open heating valve (dir=0, 118 steps)
             piUtils.setRpiHeatingValve(True)
             self.assertTrue(piUtils.heatingValveOpen)
             mock_gpio.output.assert_any_call(6, 0)   # enable pin LOW
-            mock_gpio.output.assert_any_call(13, 0)  # dir pin CCW
+            mock_gpio.output.assert_any_call(13, 0)  # dir=0 to open
             pulses_open = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(19, 1)]
-            self.assertEqual(len(pulses_open), 178)
+            self.assertEqual(len(pulses_open), 118)
 
             # Redundant open call should not step motor again
             mock_gpio.reset_mock()
             piUtils.setRpiHeatingValve(True)
             self.assertEqual(len(mock_gpio.output.call_args_list), 0)
 
-            # Close heating valve (CW, 178 steps)
+            # Close heating valve (dir=1, 118 steps)
             mock_gpio.reset_mock()
             piUtils.setRpiHeatingValve(False)
             self.assertFalse(piUtils.heatingValveOpen)
             mock_gpio.output.assert_any_call(6, 0)   # enable pin LOW
-            mock_gpio.output.assert_any_call(13, 1)  # dir pin CW
+            mock_gpio.output.assert_any_call(13, 1)  # dir=1 to close
             pulses_close = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(19, 1)]
-            self.assertEqual(len(pulses_close), 178)
+            self.assertEqual(len(pulses_close), 118)
 
             # Redundant close call should not step motor again
             mock_gpio.reset_mock()

@@ -78,10 +78,16 @@ class TestMotorValveStateAndDirections(unittest.TestCase):
             piUtils.setRpiCoolingValve(True)
             self.assertEqual(len(mock_gpio.output.call_args_list), 0)
 
-            # Calling coolingValve(False) steps CW (close)
+            # Calling coolingValve(False) steps with dir=0 (close)
             piUtils.setRpiCoolingValve(False)
             self.assertFalse(piUtils.coolingValveOpen)
-            mock_gpio.output.assert_any_call(piUtils.coolValveDirPin, 1)  # CW to close
+            mock_gpio.output.assert_any_call(piUtils.coolValveDirPin, 0)  # dir=0 to close
+
+            # Calling coolingValve(True) steps with dir=1 (open)
+            mock_gpio.reset_mock()
+            piUtils.setRpiCoolingValve(True)
+            self.assertTrue(piUtils.coolingValveOpen)
+            mock_gpio.output.assert_any_call(piUtils.coolValveDirPin, 1)  # dir=1 to open
 
             # Calling heatingValve(False) when already closed does NOT step motor
             mock_gpio.reset_mock()

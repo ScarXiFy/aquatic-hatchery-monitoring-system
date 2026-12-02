@@ -247,6 +247,39 @@ class TestMaintenanceModeBackend(unittest.TestCase):
         with self.assertRaises(ValueError):
             piUtils.set_maintenance_component("flux_capacitor", True)
 
+    def test_maintenance_cooling_valve_uses_114_steps_dir1_open_dir0_close(self):
+        """Verify maintenance cooling valve closes with dir=0 (114 steps) and opens with dir=1 (114 steps)."""
+        mock_gpio = MagicMock()
+        mock_gpio.HIGH = 1
+        mock_gpio.LOW = 0
+        piUtils.coolingValveOpen = True
+
+        with patch.object(piUtils, "isRpiPresent", True), \
+             patch.object(piUtils, "GPIO", mock_gpio), \
+             patch.object(piUtils, "_step_valve_motor") as mock_step:
+            piUtils.enter_maintenance_mode()
+
+            # Close cooling valve -> dir=0, 114 steps
+            piUtils.set_maintenance_component("cooling_valve", False)
+            mock_step.assert_called_with(
+                piUtils.coolValveEnablePin,
+                piUtils.coolValveDirPin,
+                piUtils.coolValvePulPin,
+                0,
+                114,
+            )
+
+            # Exit maintenance mode -> reverts cooling valve to OPEN (dir=1, 114 steps)
+            mock_step.reset_mock()
+            piUtils.exit_maintenance_mode()
+            mock_step.assert_called_with(
+                piUtils.coolValveEnablePin,
+                piUtils.coolValveDirPin,
+                piUtils.coolValvePulPin,
+                1,
+                114,
+            )
+
     def test_bleed_valve_uses_absolute_target_positions_not_relative_stacking(self):
         """
         Starting at 0%, pressing 33 then 66 must move by delta (0->33 = +1 pos, 33->66 = +1 pos)
