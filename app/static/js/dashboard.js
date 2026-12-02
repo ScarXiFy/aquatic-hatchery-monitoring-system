@@ -1,5 +1,33 @@
 (function () {
   const metrics = window.HATCHERY_METRICS || {};
+  const extraGaugeMetrics = {
+    heating_tank_temperature: {
+      label: "Heating Tank",
+      shortLabel: "Heating Tank",
+      unit: "°C",
+      color: "#f97316",
+      min: 27,
+      max: 40,
+      decimals: 1,
+    },
+  };
+
+  function getMetricConfig(metric) {
+    return metrics[metric] || extraGaugeMetrics[metric] || null;
+  }
+
+  function upsertThresholdValue(metric, value) {
+    const numVal = Number(value);
+    if (Number.isNaN(numVal)) return;
+    const existing = thresholds.find((t) => t.metric === metric);
+    if (existing) {
+      existing.min_value = numVal;
+      existing.max_value = numVal;
+    } else {
+      thresholds.push({ metric, min_value: numVal, max_value: numVal });
+    }
+  }
+
   const ledLevels = [0, 100, 500, 1000, 3000];
   let thresholds = [];
   let latestReading = null;
@@ -18,6 +46,10 @@
   const regulatedThresholds = {
     temperature: {
       control: "temperature_setpoint",
+      tolerance: 2,
+    },
+    heating_tank_temperature: {
+      control: "heating_tank_setpoint",
       tolerance: 2,
     },
     dissolved_oxygen: {
@@ -84,6 +116,18 @@
       wrongDirectionCount: 0,
       lastRate: 0,
     },
+    heating_tank_temperature: {
+      targetSetpoint: 40.0,
+      active: false,
+      hasReachedSetpoint: false,
+      isSystemStart: false,
+      initialValue: null,
+      startTime: null,
+      readings: [],
+      stalledCount: 0,
+      wrongDirectionCount: 0,
+      lastRate: 0,
+    },
     dissolved_oxygen: {
       targetSetpoint: 7.2,
       active: false,
@@ -110,7 +154,7 @@
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
-        ["temperature", "dissolved_oxygen"].forEach((metric) => {
+        ["temperature", "heating_tank_temperature", "dissolved_oxygen"].forEach((metric) => {
           if (parsed[metric] && typeof parsed[metric] === "object") {
             const saved = parsed[metric];
             const tracker = setpointTrackers[metric];
@@ -143,9 +187,10 @@
     if (!serverSetpointTimes) return;
     const sliderKeys = {
       temperature: "temperature_setpoint",
+      heating_tank_temperature: "heating_tank_setpoint",
       dissolved_oxygen: "dissolved_oxygen_setpoint",
     };
-    ["temperature", "dissolved_oxygen"].forEach((metric) => {
+    ["temperature", "heating_tank_temperature", "dissolved_oxygen"].forEach((metric) => {
       const tracker = setpointTrackers[metric];
       if (!tracker) return;
 
@@ -167,10 +212,13 @@
       const isNewSetpointTime = tracker.startTime !== serverTime;
       tracker.startTime = serverTime;
 
-      const currentVal = latestReading && latestReading[metric] !== undefined && !Number.isNaN(Number(latestReading[metric]))
+      const currentVal = latestReading && latestReading[metric] !== undefined && latestReading[metric] !== null && !Number.isNaN(Number(latestReading[metric]))
         ? Number(latestReading[metric])
         : null;
-      const warning_limit = metric === "temperature" ? 1.0 : 0.5;
+      let warning_limit = metric === "temperature" ? 1.0 : 0.5;
+      if (metric === "heating_tank_temperature") {
+        warning_limit = 1.0;
+      }
       const hasServerAdjusting =
         serverAdjustingState && typeof serverAdjustingState[metric] === "boolean";
 
@@ -240,11 +288,14 @@
     const numTarget = Number(newSetpoint);
     if (Number.isNaN(numTarget)) return;
 
-    const currentVal = latestReading && latestReading[metric] !== undefined && !Number.isNaN(Number(latestReading[metric]))
+    const currentVal = latestReading && latestReading[metric] !== undefined && latestReading[metric] !== null && !Number.isNaN(Number(latestReading[metric]))
       ? Number(latestReading[metric])
       : null;
 
-    const warning_limit = metric === "temperature" ? 1.0 : 0.5;
+    let warning_limit = metric === "temperature" ? 1.0 : 0.5;
+    if (metric === "heating_tank_temperature") {
+      warning_limit = 1.0;
+    }
 
     tracker.targetSetpoint = numTarget;
     tracker.startTime = explicitStartTime ? Number(explicitStartTime) : Date.now();
@@ -295,7 +346,10 @@
       return false;
     }
 
-    const warning_limit = metric === "temperature" ? 1.0 : 0.5;
+    let warning_limit = metric === "temperature" ? 1.0 : 0.5;
+    if (metric === "heating_tank_temperature") {
+      warning_limit = 1.0;
+    }
     const diff = Math.abs(val - tracker.targetSetpoint);
 
     // 1. If within warning limit of setpoint, target optimal range has been reached
@@ -359,7 +413,7 @@
   }
 
   function formatValue(metric, value, includeUnit = true) {
-    const config = metrics[metric];
+    const config = getMetricConfig(metric);
     if (!config || value === null || value === undefined || Number.isNaN(Number(value))) {
       return "--";
     }
@@ -378,7 +432,7 @@
     }
 
     const slider = document.querySelector(`[data-control-slider="${rule.control}"]`);
-    const config = metrics[metric];
+    const config = getMetricConfig(metric);
     const setpoint = Number(controlState[rule.control]);
     const min = slider ? Number(slider.min) : config.min;
     const max = slider ? Number(slider.max) : config.max;
@@ -395,8 +449,15 @@
   }
 
   function conditionFor(metric, value) {
-    const threshold = thresholds.find((item) => item.metric === metric);
-    if (!threshold || value === null || value === undefined || Number.isNaN(Number(value))) {
+    let threshold = thresholds.find((item) => item.metric === metric);
+    if (!threshold && metric === "heating_tank_temperature" && controlState.heating_tank_setpoint !== undefined) {
+      threshold = {
+        metric: "heating_tank_temperature",
+        min_value: Number(controlState.heating_tank_setpoint),
+        max_value: Number(controlState.heating_tank_setpoint),
+      };
+    }
+    if (!threshold || value === null || value === undefined || value === "" || Number.isNaN(Number(value))) {
       return "neutral";
     }
 
@@ -409,8 +470,12 @@
 
     if (min === max) {
       const limit = max;
-      const warning_limit = metric === "temperature" ? 1.0 : 0.5; // Warning alert appears at +-1.0 from setpoint for temperature and +-0.5 for DO
-      const critical_limit = metric === "temperature" ? 2.0 : 1.0;
+      let warning_limit = metric === "temperature" ? 1.0 : 0.5; // Warning alert appears at +-1.0 from setpoint for temperature and +-0.5 for DO
+      let critical_limit = metric === "temperature" ? 2.0 : 1.0;
+      if (metric === "heating_tank_temperature") {
+        warning_limit = 1.0;
+        critical_limit = 2.0;
+      }
       const diff = Math.abs(v - limit);
       if (diff >= critical_limit) {
         return "critical";
@@ -492,8 +557,8 @@
     element.classList.add("status-neutral");
   }
   function gaugeDegrees(metric, value) {
-    const config = metrics[metric];
-    if (!config) {
+    const config = getMetricConfig(metric);
+    if (!config || value === null || value === undefined || value === "") {
       return 0;
     }
 
@@ -531,7 +596,7 @@
   }
 
   function updateGauge(metric, reading) {
-    const config = metrics[metric];
+    const config = getMetricConfig(metric);
     const valueElement = document.getElementById(`${metric}-value`);
     const statusElement = document.getElementById(`${metric}-status`);
     const gaugeElement = document.querySelector(`[data-gauge="${metric}"]`);
@@ -539,9 +604,18 @@
       return;
     }
 
-    const value = Number(reading[metric]);
+    const rawValue = reading[metric];
+    if (rawValue === null || rawValue === undefined || rawValue === "" || Number.isNaN(Number(rawValue))) {
+      valueElement.textContent = "--";
+      setBadgeState(statusElement, "neutral");
+      gaugeElement.style.setProperty("--gauge-progress", "0deg");
+      gaugeElement.style.setProperty("--gauge-color", "#10b981");
+      return;
+    }
+
+    const value = Number(rawValue);
     let state = conditionFor(metric, value);
-    if ((metric === "temperature" || metric === "dissolved_oxygen") && isRateOfChangeAdjusting(metric, value)) {
+    if ((metric === "temperature" || metric === "heating_tank_temperature" || metric === "dissolved_oxygen") && isRateOfChangeAdjusting(metric, value)) {
       state = "adjusting";
     }
     valueElement.textContent = formatValue(metric, value, false);
@@ -1081,6 +1155,7 @@
   function updateGauges(reading) {
     latestReading = reading;
     Object.keys(metrics).forEach((metric) => updateGauge(metric, reading));
+    Object.keys(extraGaugeMetrics).forEach((metric) => updateGauge(metric, reading));
     updateNavStatus(reading);
     checkAlertTriggers(reading);
   }
@@ -1177,6 +1252,8 @@
       thresholds.forEach((item) => {
         if (item.metric === "temperature" && item.min_value !== undefined) {
           controlState.temperature_setpoint = Number(item.min_value);
+        } else if (item.metric === "heating_tank_temperature" && item.min_value !== undefined) {
+          controlState.heating_tank_setpoint = Number(item.min_value);
         } else if (item.metric === "dissolved_oxygen" && item.min_value !== undefined) {
           controlState.dissolved_oxygen_setpoint = Number(item.min_value);
         }
@@ -1219,10 +1296,14 @@
     if (Number.isNaN(currentVal) || currentVal < minAllowed) {
       heatingTankSlider.value = String(minAllowed);
       controlState.heating_tank_setpoint = minAllowed;
+      setpointTrackers.heating_tank_temperature.targetSetpoint = minAllowed;
+      upsertThresholdValue("heating_tank_temperature", minAllowed);
       updateSliderOutput(heatingTankSlider);
     } else if (currentVal > HEATING_TANK_MAX) {
       heatingTankSlider.value = String(HEATING_TANK_MAX);
       controlState.heating_tank_setpoint = HEATING_TANK_MAX;
+      setpointTrackers.heating_tank_temperature.targetSetpoint = HEATING_TANK_MAX;
+      upsertThresholdValue("heating_tank_temperature", HEATING_TANK_MAX);
       updateSliderOutput(heatingTankSlider);
     }
   }
@@ -1233,6 +1314,13 @@
       controlState.temperature_setpoint = Number(sliders.temperature_setpoint);
       if (!serverSetpointTimes) {
         setpointTrackers.temperature.targetSetpoint = Number(sliders.temperature_setpoint);
+      }
+    }
+    if (sliders.heating_tank_setpoint !== undefined && !Number.isNaN(Number(sliders.heating_tank_setpoint))) {
+      controlState.heating_tank_setpoint = Number(sliders.heating_tank_setpoint);
+      upsertThresholdValue("heating_tank_temperature", Number(sliders.heating_tank_setpoint));
+      if (!serverSetpointTimes) {
+        setpointTrackers.heating_tank_temperature.targetSetpoint = Number(sliders.heating_tank_setpoint);
       }
     }
     if (sliders.dissolved_oxygen_setpoint !== undefined && !Number.isNaN(Number(sliders.dissolved_oxygen_setpoint))) {
@@ -1495,8 +1583,19 @@
       }
       if (latestReading) {
         updateGauge("temperature", latestReading);
+        updateGauge("heating_tank_temperature", latestReading);
         updateNavStatus(latestReading);
         checkAlertTriggers(latestReading);
+      }
+    } else if (key === "heating_tank_setpoint") {
+      if (recordChange) {
+        recordSetpointChange("heating_tank_temperature", value);
+      } else if (!Number.isNaN(Number(value))) {
+        setpointTrackers.heating_tank_temperature.targetSetpoint = Number(value);
+      }
+      upsertThresholdValue("heating_tank_temperature", value);
+      if (latestReading) {
+        updateGauge("heating_tank_temperature", latestReading);
       }
     } else if (key === "dissolved_oxygen_setpoint") {
       if (recordChange) {
@@ -1641,6 +1740,9 @@
             tItem.max_value = Number(data.sliders.temperature_setpoint);
           }
         }
+        if (data.sliders.heating_tank_setpoint !== undefined) {
+          upsertThresholdValue("heating_tank_temperature", Number(data.sliders.heating_tank_setpoint));
+        }
         if (data.sliders.dissolved_oxygen_setpoint !== undefined) {
           const doItem = thresholds.find((t) => t.metric === "dissolved_oxygen");
           if (doItem) {
@@ -1674,6 +1776,9 @@
         if (item.metric === "temperature" && item.min_value !== undefined) {
           controlState.temperature_setpoint = Number(item.min_value);
           setpointTrackers.temperature.targetSetpoint = Number(item.min_value);
+        } else if (item.metric === "heating_tank_temperature" && item.min_value !== undefined) {
+          controlState.heating_tank_setpoint = Number(item.min_value);
+          setpointTrackers.heating_tank_temperature.targetSetpoint = Number(item.min_value);
         } else if (item.metric === "dissolved_oxygen" && item.min_value !== undefined) {
           controlState.dissolved_oxygen_setpoint = Number(item.min_value);
           setpointTrackers.dissolved_oxygen.targetSetpoint = Number(item.min_value);

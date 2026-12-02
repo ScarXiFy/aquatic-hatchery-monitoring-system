@@ -38,16 +38,29 @@
         </div>
 
         <div class="gauge-grid">
-          <article class="gauge-card" data-metric-card="temperature">
-            <div class="circular-gauge" data-gauge="temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
-              <div class="gauge-center">
-                <strong id="temperature-value">--</strong>
-                <span>&deg;C</span>
+          <div class="gauge-column-stacked">
+            <article class="gauge-card" data-metric-card="temperature">
+              <div class="circular-gauge" data-gauge="temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
+                <div class="gauge-center">
+                  <strong id="temperature-value">--</strong>
+                  <span>&deg;C</span>
+                </div>
               </div>
-            </div>
-            <h2>Temperature</h2>
-            <span id="temperature-status" class="status-badge status-neutral">Waiting</span>
-          </article>
+              <h2>Main Temperature</h2>
+              <span id="temperature-status" class="status-badge status-neutral">Waiting</span>
+            </article>
+
+            <article class="gauge-card" data-metric-card="heating_tank_temperature">
+              <div class="circular-gauge" data-gauge="heating_tank_temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
+                <div class="gauge-center">
+                  <strong id="heating_tank_temperature-value">--</strong>
+                  <span>&deg;C</span>
+                </div>
+              </div>
+              <h2>Heating Temperature</h2>
+              <span id="heating_tank_temperature-status" class="status-badge status-neutral">Waiting</span>
+            </article>
+          </div>
 
           <article class="gauge-card" data-metric-card="dissolved_oxygen">
             <div class="circular-gauge" data-gauge="dissolved_oxygen" style="--gauge-progress: 0deg; --gauge-color: #10b981;">

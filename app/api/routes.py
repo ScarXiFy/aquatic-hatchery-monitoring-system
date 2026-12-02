@@ -28,14 +28,17 @@ api_bp = Blueprint("api", __name__)
 SERVER_BOOT_TIME_MS = int(time.time() * 1000)
 SETPOINT_UPDATED_AT = {
     "temperature": SERVER_BOOT_TIME_MS,
+    "heating_tank_temperature": SERVER_BOOT_TIME_MS,
     "dissolved_oxygen": SERVER_BOOT_TIME_MS,
 }
 IS_SYSTEM_START = {
     "temperature": True,
+    "heating_tank_temperature": True,
     "dissolved_oxygen": True,
 }
 SETPOINT_ADJUSTING = {
     "temperature": True,
+    "heating_tank_temperature": True,
     "dissolved_oxygen": True,
 }
 
@@ -43,8 +46,8 @@ SETPOINT_ADJUSTING = {
 def update_adjusting_state_for_reading(reading, targets=None):
     """
     Updates server-side SETPOINT_ADJUSTING flags once a sensor reading reaches
-    within the accepted optimal band of its setpoint (< 1.0°C for temperature,
-    < 0.5 mg/L for dissolved oxygen).
+    within the accepted optimal band of its setpoint (< 1.0°C for temperature
+    and heating tank temperature, < 0.5 mg/L for dissolved oxygen).
     """
     if not reading:
         return
@@ -52,6 +55,7 @@ def update_adjusting_state_for_reading(reading, targets=None):
         targets = get_control_settings()
     for metric, slider_key, warning_limit in (
         ("temperature", "temperature_setpoint", 1.0),
+        ("heating_tank_temperature", "heating_tank_setpoint", 1.0),
         ("dissolved_oxygen", "dissolved_oxygen_setpoint", 0.5),
     ):
         if not SETPOINT_ADJUSTING.get(metric):
@@ -274,6 +278,17 @@ def set_sliders():
                 )
             else:
                 SETPOINT_ADJUSTING["temperature"] = True
+    if "heating_tank_setpoint" in updates:
+        prev_ht = prev_sliders.get("heating_tank_setpoint")
+        if prev_ht is None or float(prev_ht) != updates["heating_tank_setpoint"]:
+            SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
+            IS_SYSTEM_START["heating_tank_temperature"] = False
+            if latest_reading and latest_reading.get("heating_tank_temperature") is not None:
+                SETPOINT_ADJUSTING["heating_tank_temperature"] = (
+                    abs(float(latest_reading["heating_tank_temperature"]) - updates["heating_tank_setpoint"]) >= 1.0
+                )
+            else:
+                SETPOINT_ADJUSTING["heating_tank_temperature"] = True
     if "dissolved_oxygen_setpoint" in updates:
         prev_do = prev_sliders.get("dissolved_oxygen_setpoint")
         if prev_do is None or float(prev_do) != updates["dissolved_oxygen_setpoint"]:
