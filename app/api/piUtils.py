@@ -8,7 +8,7 @@ import threading
 MIXER_SHUTDOWN_DELAY = 10.0          # Run-on time in seconds for mixer after cooling/heating stops
 STARTUP_PUMP_DURATION = 135.0        # Seconds (2m 15s) cooling & heating pumps run during initial startup
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
-PUMP_REFILL_DURATION = 135.0         # Seconds (2m 15s) refill pump runs after 50s valve open
+PUMP_REFILL_DURATION = 90.0          # Seconds (1m 30s) refill pump runs after 50s valve open
 VALVE_90_PUMP_INTERVAL = 480.0       # Seconds (8m) valves stay at 90% closed before topping up tanks
 VALVE_90_PUMP_RUN_DURATION = 90.0    # Seconds (1.5m) heating & cooling pumps run during 90%-closed top-up
 HEATING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
@@ -196,7 +196,10 @@ _valve_90_pump_stop_deadline = None
 HEATING_TANK_MIN_SETPOINT = 27.0
 HEATING_TANK_MAX_SETPOINT = 40.0
 heatingTankSetpoint = 40.0
-HEATING_TANK_TEMP_TOLERANCE = 0.0
+HEATING_TANK_TEMP_TOLERANCE = 2.0      # Heater turns OFF at >= setpoint - 2.0C and ON at < setpoint - 2.0C
+HEATING_TANK_OPTIMAL_TOLERANCE = 1.0   # Adjusting clears once heating tank reaches within 1.0C of setpoint
+HEATING_TANK_WARNING_TOLERANCE = 2.5   # Warning alert at >= 2.5C from setpoint
+HEATING_TANK_CRITICAL_TOLERANCE = 3.0  # Critical alert at >= 3.0C from setpoint
 _heating_tank_setpoint_just_set = False
 _heating_pump_cooldown_active = False
 
@@ -1616,6 +1619,7 @@ _temp_consecutive_high = 0
 _temp_consecutive_low = 0
 _heating_tank_consecutive_low = 0
 _heating_tank_consecutive_at_or_above = 0
+_heating_tank_consecutive_optimal = 0
 _heating_tank_consecutive_high = 0
 
 MIXING_TANK_TEMP_LIMIT = 1.0  # Limit (C) above setpoint for heating or below setpoint for cooling
@@ -1630,7 +1634,8 @@ _mix_consecutive_cool_enable = 0
 def reset_temperature_control_state(preserve_valve_positions: bool = False):
     """Reset consecutive reading counters for temperature threshold debouncing, mixing tank control, startup state, and heating tank pump state."""
     global _temp_consecutive_high, _temp_consecutive_low
-    global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above, _heating_tank_consecutive_high
+    global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
+    global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
     global _heating_disabled_by_mixing, _cooling_disabled_by_mixing
     global _mix_consecutive_heat_disable, _mix_consecutive_heat_enable
     global _mix_consecutive_cool_disable, _mix_consecutive_cool_enable
@@ -1643,6 +1648,7 @@ def reset_temperature_control_state(preserve_valve_positions: bool = False):
     _temp_consecutive_low = 0
     _heating_tank_consecutive_low = 0
     _heating_tank_consecutive_at_or_above = 0
+    _heating_tank_consecutive_optimal = 0
     _heating_tank_consecutive_high = 0
     _heating_disabled_by_mixing = False
     _cooling_disabled_by_mixing = False
@@ -1677,7 +1683,8 @@ def set_heating_tank_setpoint(setpoint: float):
     the heating tank water pump will activate until the setpoint is met.
     """
     global heatingTankSetpoint, _heating_tank_setpoint_just_set
-    global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above, _heating_tank_consecutive_high
+    global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
+    global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
     try:
         val = float(setpoint)
     except (TypeError, ValueError):
@@ -1686,6 +1693,7 @@ def set_heating_tank_setpoint(setpoint: float):
     _heating_tank_setpoint_just_set = True
     _heating_tank_consecutive_low = 0
     _heating_tank_consecutive_at_or_above = 0
+    _heating_tank_consecutive_optimal = 0
     _heating_tank_consecutive_high = 0
     print(f"[CONTROL] Heating tank setpoint updated -> {heatingTankSetpoint:.2f}C")
 
@@ -1693,26 +1701,29 @@ def set_heating_tank_setpoint(setpoint: float):
 def applyHeatingTankControl(
     heating_tank_temp: float,
     setpoint: float = None,
-    tolerance: float = HEATING_TANK_TEMP_TOLERANCE,
+    tolerance: float = None,
     consecutive_required: int = TEMP_CONSECUTIVE_REQUIRED,
 ):
     """
     Sensor-based heater and heating tank water pump control:
     - Compares the heating tank temperature sensor reading against the user-configured
-      heating tank temperature setpoint.
-    - If heating_tank_temp < setpoint - tolerance:
+      heating tank temperature setpoint minus tolerance (default 2.0C to prevent thermal overshoot).
+    - If heating_tank_temp < setpoint - 2.0C:
         Waits for 3 consecutive readings before activating heater relay to add more heat
         (and stops any cooldown pump override).
-    - If heating_tank_temp >= setpoint:
-        Waits for 3 consecutive readings before deactivating heater relay (and confirms
-        heating tank setpoint has been reached).
+    - If heating_tank_temp >= setpoint - 2.0C:
+        Immediately deactivates heater relay on the first trigger reading so residual heat
+        coasts up toward the setpoint without overshooting.
+    - Tracks optimal readiness separately (heating_tank_temp >= setpoint - 1.0C for 3 readings)
+      so initial startup continues showing Adjusting until the optimal band is reached.
     - Additional logic for setpoint change:
         When the setpoint has just been set and the heating tank sensor detects that the
         current heating tank temperature is too high (> setpoint) for 3 consecutive readings,
         activates the heating tank water pump until the heating tank temperature drops to <= setpoint.
     """
     global heatingTankSetpoint, _heating_tank_setpoint_just_set, _heating_pump_cooldown_active
-    global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above, _heating_tank_consecutive_high
+    global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
+    global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
 
     if maintenanceModeActive:
         return
@@ -1723,21 +1734,31 @@ def applyHeatingTankControl(
         except (TypeError, ValueError):
             pass
 
+    if tolerance is None:
+        tolerance = HEATING_TANK_TEMP_TOLERANCE
+
     target = float(heatingTankSetpoint)
 
     if heating_tank_temp is None:
         # Safety: if heating tank sensor cannot be read, reset counters and keep heater OFF
         _heating_tank_consecutive_low = 0
         _heating_tank_consecutive_at_or_above = 0
+        _heating_tank_consecutive_optimal = 0
         _heating_tank_consecutive_high = 0
         _set_heater_relay(False)
         return
 
     temp_val = round(float(heating_tank_temp), 4)
     target_rounded = round(target, 4)
-    low_threshold = round(target - float(tolerance), 4)
+    trigger_threshold = round(target - float(tolerance), 4)
+    optimal_low_threshold = round(target - float(HEATING_TANK_OPTIMAL_TOLERANCE), 4)
 
-    if temp_val < low_threshold:
+    if temp_val >= optimal_low_threshold:
+        _heating_tank_consecutive_optimal += 1
+    else:
+        _heating_tank_consecutive_optimal = 0
+
+    if temp_val < trigger_threshold:
         _heating_tank_consecutive_low += 1
         _heating_tank_consecutive_at_or_above = 0
         _heating_tank_consecutive_high = 0
@@ -1750,35 +1771,25 @@ def applyHeatingTankControl(
         if _heating_tank_consecutive_low >= consecutive_required or heaterActive:
             if not heaterActive:
                 print(
-                    f"[CONTROL] Heating tank temp LOW ({temp_val}C < {low_threshold}C, setpoint {target}C) "
+                    f"[CONTROL] Heating tank temp LOW ({temp_val}C < {trigger_threshold}C, setpoint {target}C) "
                     f"[reading {_heating_tank_consecutive_low}/{consecutive_required}] - activating heater"
                 )
             _set_heater_relay(True)
         else:
             print(
-                f"[CONTROL] Heating tank temp LOW ({temp_val}C < {low_threshold}C, setpoint {target}C) "
+                f"[CONTROL] Heating tank temp LOW ({temp_val}C < {trigger_threshold}C, setpoint {target}C) "
                 f"[reading {_heating_tank_consecutive_low}/{consecutive_required}] - "
                 f"waiting for {consecutive_required} consecutive readings before activating heater"
             )
     else:
         _heating_tank_consecutive_low = 0
-        if temp_val >= target_rounded:
-            _heating_tank_consecutive_at_or_above += 1
-            if _heating_tank_consecutive_at_or_above >= consecutive_required:
-                if heaterActive:
-                    print(
-                        f"[CONTROL] Heating tank temp AT/ABOVE setpoint ({temp_val}C >= {target}C) "
-                        f"[reading {_heating_tank_consecutive_at_or_above}/{consecutive_required}] - deactivating heater"
-                    )
-                _set_heater_relay(False)
-            elif heaterActive:
-                print(
-                    f"[CONTROL] Heating tank temp AT/ABOVE setpoint ({temp_val}C >= {target}C) "
-                    f"[reading {_heating_tank_consecutive_at_or_above}/{consecutive_required}] - "
-                    f"waiting for {consecutive_required} consecutive readings before deactivating heater"
-                )
-        else:
-            _heating_tank_consecutive_at_or_above = 0
+        _heating_tank_consecutive_at_or_above += 1
+        if heaterActive:
+            print(
+                f"[CONTROL] Heating tank temp AT/ABOVE shutoff threshold ({temp_val}C >= {trigger_threshold}C, setpoint {target}C) "
+                "- deactivating heater immediately"
+            )
+        _set_heater_relay(False)
 
         if _heating_tank_setpoint_just_set:
             if temp_val > target_rounded:
@@ -2234,16 +2245,16 @@ def run_automated_control_cycle(
             if abs(round(float(do_level) - float(do_setpoint), 4)) <= DO_TOLERANCE:
                 _startup_do_ready = True
 
-        # Heating tank is considered adjusted once 3 consecutive readings reach/exceed setpoint
+        # Heating tank is considered adjusted once 3 consecutive readings reach the optimal range (>= setpoint - 1.0C)
         if (
             heating_tank_temp is not None
-            and _heating_tank_consecutive_at_or_above >= TEMP_CONSECUTIVE_REQUIRED
+            and _heating_tank_consecutive_optimal >= TEMP_CONSECUTIVE_REQUIRED
             and not _heating_pump_cooldown_active
         ):
             _startup_heating_tank_ready = True
             startupPhase = STARTUP_PHASE_MAIN_ADJUST
             print(
-                f"[STARTUP] Heating tank reached setpoint ({heating_tank_temp}C >= {heating_tank_setpoint}C "
+                f"[STARTUP] Heating tank reached optimal range ({heating_tank_temp}C near setpoint {heating_tank_setpoint}C "
                 f"for {TEMP_CONSECUTIVE_REQUIRED} consecutive readings) - heating/cooling valves now permitted to adjust main tank"
             )
         return

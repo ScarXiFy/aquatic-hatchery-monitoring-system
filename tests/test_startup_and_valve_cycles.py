@@ -392,27 +392,83 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
 
-            # Heating tank reaches 40.0C -> needs 3 consecutive readings to deactivate heater & unlock valves
+            # Heating tank reaches 38.0C (2.0C below 40.0C setpoint):
+            # During initial heating tank adjustment, heater turns OFF IMMEDIATELY on the 1st reading!
+            # Startup still stays in HEATING_TANK_ADJUST (still showing Adjusting, valves closed)
+            # until optimal range (>= 39.0C) is reached.
+            piUtils.run_automated_control_cycle(
+                temperature=22.0,
+                temp_setpoint=26.0,
+                secondary_temp=22.0,
+                heating_tank_temp=38.0,
+                heating_tank_setpoint=40.0,
+                do_level=6.0,
+                do_setpoint=7.2,
+            )
+            self.assertFalse(piUtils.heaterActive)
+            self.assertFalse(piUtils._startup_heating_tank_ready)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+
+            # If temp drops back below 38.0C, turning heater back ON still waits for 3 consecutive readings
             for _ in range(2):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
                     secondary_temp=22.0,
-                    heating_tank_temp=40.0,
+                    heating_tank_temp=37.5,
                     heating_tank_setpoint=40.0,
                     do_level=6.0,
                     do_setpoint=7.2,
                 )
-                self.assertTrue(piUtils.heaterActive)
-                self.assertEqual(piUtils.heatingValvePosition, 0)
-                self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
-
-            # 3rd consecutive reading >= 40.0C -> heater turns OFF, heating tank adjusted, enters MAIN_ADJUST
+                self.assertFalse(piUtils.heaterActive)
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
                 secondary_temp=22.0,
-                heating_tank_temp=40.1,
+                heating_tank_temp=37.5,
+                heating_tank_setpoint=40.0,
+                do_level=6.0,
+                do_setpoint=7.2,
+            )
+            self.assertTrue(piUtils.heaterActive)
+
+            # First reading back >= 38.0C turns heater OFF immediately again
+            piUtils.run_automated_control_cycle(
+                temperature=22.0,
+                temp_setpoint=26.0,
+                secondary_temp=22.0,
+                heating_tank_temp=38.1,
+                heating_tank_setpoint=40.0,
+                do_level=6.0,
+                do_setpoint=7.2,
+            )
+            self.assertFalse(piUtils.heaterActive)
+            self.assertFalse(piUtils._startup_heating_tank_ready)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+
+            # Residual heat coasts into optimal range (>= 39.0C) for 3 consecutive readings -> unlocks valves!
+            for _ in range(2):
+                piUtils.run_automated_control_cycle(
+                    temperature=22.0,
+                    temp_setpoint=26.0,
+                    secondary_temp=22.0,
+                    heating_tank_temp=39.4,
+                    heating_tank_setpoint=40.0,
+                    do_level=6.0,
+                    do_setpoint=7.2,
+                )
+                self.assertFalse(piUtils.heaterActive)
+                self.assertEqual(piUtils.heatingValvePosition, 0)
+                self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+
+            # 3rd consecutive reading in optimal range -> heating tank adjusted, enters MAIN_ADJUST
+            piUtils.run_automated_control_cycle(
+                temperature=22.0,
+                temp_setpoint=26.0,
+                secondary_temp=22.0,
+                heating_tank_temp=39.8,
                 heating_tank_setpoint=40.0,
                 do_level=6.0,
                 do_setpoint=7.2,
@@ -625,29 +681,38 @@ class TestStartupAndValveCycles(unittest.TestCase):
     # -------------------------------------------------------------------------
     # 4. 3-READING HEATER DEACTIVATION FLUCTUATION RESET
     # -------------------------------------------------------------------------
-    def test_heater_deactivation_fluctuation_resets_counter(self):
-        """Fluctuation below setpoint before 3 consecutive >= setpoint readings keeps heater ON."""
-        # Turn heater ON (3 low readings)
+    def test_heater_immediate_off_and_3_reading_on_during_regulation(self):
+        """During regulation (post-adjusting), heater turns OFF immediately on 1st reading >= setpoint - 2.0C, and waits for 3 consecutive readings < setpoint - 2.0C to turn back ON."""
+        # Turn heater ON (3 readings < 38.0C for 40.0C setpoint)
         for _ in range(3):
             piUtils.applyHeatingTankControl(35.0, setpoint=40.0)
         self.assertTrue(piUtils.heaterActive)
 
-        # 2 readings >= setpoint -> still ON
-        piUtils.applyHeatingTankControl(40.0, setpoint=40.0)
-        piUtils.applyHeatingTankControl(40.1, setpoint=40.0)
+        # 1st reading >= 38.0C -> turns OFF immediately
+        piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        self.assertFalse(piUtils.heaterActive)
+
+        # Maintaining: stays OFF at 38.5C and 38.0C
+        for _ in range(3):
+            piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        self.assertFalse(piUtils.heaterActive)
+
+        # Drops below 38.0C -> waits for 3 consecutive readings to turn back ON; fluctuation resets counter
+        piUtils.applyHeatingTankControl(37.9, setpoint=40.0)
+        piUtils.applyHeatingTankControl(37.8, setpoint=40.0)
+        self.assertFalse(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        self.assertFalse(piUtils.heaterActive)
+        self.assertEqual(piUtils._heating_tank_consecutive_low, 0)
+
+        for _ in range(2):
+            piUtils.applyHeatingTankControl(37.9, setpoint=40.0)
+            self.assertFalse(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(37.9, setpoint=40.0)
         self.assertTrue(piUtils.heaterActive)
 
-        # Drops back below setpoint -> resets deactivation counter
-        piUtils.applyHeatingTankControl(39.8, setpoint=40.0)
-        self.assertTrue(piUtils.heaterActive)
-        self.assertEqual(piUtils._heating_tank_consecutive_at_or_above, 0)
-
-        # Now 3 consecutive readings >= setpoint -> turns OFF on the 3rd
-        piUtils.applyHeatingTankControl(40.0, setpoint=40.0)
-        self.assertTrue(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(40.0, setpoint=40.0)
-        self.assertTrue(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(40.0, setpoint=40.0)
+        # 1st reading back >= 38.0C -> turns OFF immediately again
+        piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
         self.assertFalse(piUtils.heaterActive)
 
     # -------------------------------------------------------------------------

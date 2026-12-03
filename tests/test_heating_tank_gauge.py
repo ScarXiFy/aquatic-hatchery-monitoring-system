@@ -212,19 +212,21 @@ function emitReading(htTemp) {
 // 1. Null reading -> Waiting
 const waiting = emitReading(null);
 
-// 2. Optimal at 40.0C setpoint (within < 1.0C)
+// 2. Optimal at 40.0C setpoint (within < 2.5C, including 38.0C heater turn-off / 37.9C turn-on)
 const optimal = emitReading(39.4);
+const optimalAtTwoBelow = emitReading(37.9);
 
-// 3. Warning at >= 1.0C and < 2.0C away from 40.0C
-const warningLow = emitReading(38.9);
-const warningHigh = emitReading(41.2);
+// 3. Warning at >= 2.5C and < 3.0C away from 40.0C
+const warningLow = emitReading(37.5);
+const warningHigh = emitReading(42.5);
 
-// 4. Critical at >= 2.0C away from 40.0C
-const criticalLow = emitReading(37.8);
-const criticalHigh = emitReading(42.0);
+// 4. Critical at >= 3.0C away from 40.0C
+const criticalLow = emitReading(37.0);
+const criticalHigh = emitReading(43.0);
 
 // 5. Changing heating_tank_setpoint to 35C via controls_updated switches reference point
-//    and enters Adjusting until 35C is reached, then Optimal at 35.4C, Warning at 33.8C, Critical at 32.5C
+//    and enters Adjusting (stays Adjusting even at 33.0C / 2C from setpoint until optimal < 1C is reached),
+//    then Optimal at 35.4C, Warning at 32.5C (>= 2.5C), Critical at 32.0C (>= 3.0C)
 const nowMs = Date.now();
 socketHandlers.controls_updated({
   sliders: { temperature_setpoint: 26, heating_tank_setpoint: 35 },
@@ -233,18 +235,21 @@ socketHandlers.controls_updated({
   adjusting_state: { temperature: false, heating_tank_temperature: true, dissolved_oxygen: false },
 });
 const adjustingAfterSetpointChange = emitReading(39.0);
+const adjustingAtTwoBelowSetpoint = emitReading(33.0);
 const optimalAtNewSetpoint = emitReading(35.4);
-const warningAtNewSetpoint = emitReading(33.8);
-const criticalAtNewSetpoint = emitReading(32.5);
+const warningAtNewSetpoint = emitReading(32.5);
+const criticalAtNewSetpoint = emitReading(32.0);
 
 console.log(JSON.stringify({
   waiting,
   optimal,
+  optimalAtTwoBelow,
   warningLow,
   warningHigh,
   criticalLow,
   criticalHigh,
   adjustingAfterSetpointChange,
+  adjustingAtTwoBelowSetpoint,
   optimalAtNewSetpoint,
   warningAtNewSetpoint,
   criticalAtNewSetpoint,
@@ -267,6 +272,9 @@ console.log(JSON.stringify({
         self.assertEqual(res["optimal"]["color"], "#10b981")
         self.assertNotEqual(res["optimal"]["progress"], "0deg")
 
+        self.assertEqual(res["optimalAtTwoBelow"]["status"], "Optimal")
+        self.assertEqual(res["optimalAtTwoBelow"]["color"], "#10b981")
+
         self.assertEqual(res["warningLow"]["status"], "Warning")
         self.assertEqual(res["warningLow"]["color"], "#fbbf24")
         self.assertEqual(res["warningHigh"]["status"], "Warning")
@@ -279,6 +287,8 @@ console.log(JSON.stringify({
 
         self.assertEqual(res["adjustingAfterSetpointChange"]["status"], "Adjusting")
         self.assertEqual(res["adjustingAfterSetpointChange"]["color"], "#3b82f6")
+        self.assertEqual(res["adjustingAtTwoBelowSetpoint"]["status"], "Adjusting")
+        self.assertEqual(res["adjustingAtTwoBelowSetpoint"]["color"], "#3b82f6")
 
         self.assertEqual(res["optimalAtNewSetpoint"]["status"], "Optimal")
         self.assertEqual(res["optimalAtNewSetpoint"]["color"], "#10b981")

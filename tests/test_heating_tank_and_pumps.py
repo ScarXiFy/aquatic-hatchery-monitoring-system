@@ -81,11 +81,16 @@ class TestHeatingTankAndPumps(unittest.TestCase):
 
         self.assertEqual(piUtils.STARTUP_PUMP_DURATION, 135.0)
         self.assertEqual(piUtils.VALVE_OPEN_MAX_DURATION, 50.0)
-        self.assertEqual(piUtils.PUMP_REFILL_DURATION, 135.0)
+        self.assertEqual(piUtils.PUMP_REFILL_DURATION, 90.0)
+        self.assertEqual(piUtils.VALVE_90_PUMP_INTERVAL, 480.0)
+        self.assertEqual(piUtils.VALVE_90_PUMP_RUN_DURATION, 90.0)
         self.assertEqual(piUtils.HEATING_PUMP_START_DELAY, 50.0)
-        self.assertEqual(piUtils.HEATING_PUMP_RUN_DURATION, 135.0)
+        self.assertEqual(piUtils.HEATING_PUMP_RUN_DURATION, 90.0)
         self.assertEqual(piUtils.COOLING_PUMP_START_DELAY, 50.0)
-        self.assertEqual(piUtils.COOLING_PUMP_RUN_DURATION, 135.0)
+        self.assertEqual(piUtils.COOLING_PUMP_RUN_DURATION, 90.0)
+        self.assertEqual(piUtils.HEATING_TANK_TEMP_TOLERANCE, 2.0)
+        self.assertEqual(piUtils.HEATING_TANK_WARNING_TOLERANCE, 2.5)
+        self.assertEqual(piUtils.HEATING_TANK_CRITICAL_TOLERANCE, 3.0)
 
     def test_rpi_water_pump_gpio_outputs_and_cleanup(self):
         """Verify heating pump (GPIO 11) and cooling pump (GPIO 0) are Active-LOW relays and reset on cleanup."""
@@ -304,20 +309,20 @@ class TestHeatingTankAndPumps(unittest.TestCase):
         self.assertTrue(piUtils.heatingPumpActive)
         self.assertFalse(piUtils.heaterActive)
 
-        # User raises setpoint to 40C (max) while tank is at 38C
+        # User raises setpoint to 40C (max) while tank is at 37.5C (< 40.0 - 2.0 = 38.0C)
         piUtils.set_heating_tank_setpoint(40.0)
         # Reading 1: cooldown pump stops immediately, heater waits for 3 consecutive low readings
-        piUtils.applyHeatingTankControl(heating_tank_temp=38.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=37.5, setpoint=40.0)
         self.assertFalse(piUtils.heatingPumpActive)
         self.assertFalse(piUtils._heating_pump_cooldown_active)
         self.assertFalse(piUtils.heaterActive)
 
         # Reading 2: still waiting
-        piUtils.applyHeatingTankControl(heating_tank_temp=38.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=37.5, setpoint=40.0)
         self.assertFalse(piUtils.heaterActive)
 
         # Reading 3: heater activates
-        piUtils.applyHeatingTankControl(heating_tank_temp=38.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=37.5, setpoint=40.0)
         self.assertTrue(piUtils.heaterActive)
 
     # -------------------------------------------------------------------------

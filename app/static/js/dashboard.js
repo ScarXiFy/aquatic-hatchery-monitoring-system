@@ -473,8 +473,8 @@
       let warning_limit = metric === "temperature" ? 1.0 : 0.5; // Warning alert appears at +-1.0 from setpoint for temperature and +-0.5 for DO
       let critical_limit = metric === "temperature" ? 2.0 : 1.0;
       if (metric === "heating_tank_temperature") {
-        warning_limit = 1.0;
-        critical_limit = 2.0;
+        warning_limit = 2.5;
+        critical_limit = 3.0;
       }
       const diff = Math.abs(v - limit);
       if (diff >= critical_limit) {
