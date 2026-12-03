@@ -6,7 +6,7 @@ import threading
 
 # Timing configuration for mixing, startup priming, and water pump refill cycles
 MIXER_SHUTDOWN_DELAY = 10.0          # Run-on time in seconds for mixer after cooling/heating stops
-STARTUP_PUMP_DURATION = 135.0        # Seconds (2m 15s) cooling & heating pumps run during initial startup
+STARTUP_PUMP_DURATION = 100.0        # Seconds (2m 15s) cooling & heating pumps run during initial startup
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
 PUMP_REFILL_DURATION = 70.0          # Seconds (1m 30s) refill pump runs after 50s valve open
 VALVE_90_PUMP_INTERVAL = 480.0       # Seconds (8m) valves stay at 90% closed before topping up tanks
