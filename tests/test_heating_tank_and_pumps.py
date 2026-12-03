@@ -79,10 +79,13 @@ class TestHeatingTankAndPumps(unittest.TestCase):
         self.assertEqual(piUtils.heatingPumpPin, 11)
         self.assertEqual(piUtils.coolingPumpPin, 0)
 
-        self.assertEqual(piUtils.HEATING_PUMP_START_DELAY, 40.0)
-        self.assertEqual(piUtils.HEATING_PUMP_RUN_DURATION, 120.0)
-        self.assertEqual(piUtils.COOLING_PUMP_START_DELAY, 40.0)
-        self.assertEqual(piUtils.COOLING_PUMP_RUN_DURATION, 120.0)
+        self.assertEqual(piUtils.STARTUP_PUMP_DURATION, 135.0)
+        self.assertEqual(piUtils.VALVE_OPEN_MAX_DURATION, 50.0)
+        self.assertEqual(piUtils.PUMP_REFILL_DURATION, 135.0)
+        self.assertEqual(piUtils.HEATING_PUMP_START_DELAY, 50.0)
+        self.assertEqual(piUtils.HEATING_PUMP_RUN_DURATION, 135.0)
+        self.assertEqual(piUtils.COOLING_PUMP_START_DELAY, 50.0)
+        self.assertEqual(piUtils.COOLING_PUMP_RUN_DURATION, 135.0)
 
     def test_rpi_water_pump_gpio_outputs_and_cleanup(self):
         """Verify heating pump (GPIO 11) and cooling pump (GPIO 0) are Active-LOW relays and reset on cleanup."""
@@ -114,65 +117,81 @@ class TestHeatingTankAndPumps(unittest.TestCase):
             mock_gpio.output.assert_any_call(0, 1)
 
     # -------------------------------------------------------------------------
-    # 2. VALVE-OPEN DELAYED PUMP ACTIVATION & 2-MINUTE DEACTIVATION
+    # 2. 50s VALVE-OPEN -> CLOSE -> 2m 15s REFILL PUMP -> REOPEN CYCLE
     # -------------------------------------------------------------------------
     def test_heating_pump_activates_after_delay_and_deactivates_after_duration(self):
         """
-        Opening the heating control valve schedules the heating tank water pump to activate
-        after HEATING_PUMP_START_DELAY (40s, shortened for test) and deactivate after
-        HEATING_PUMP_RUN_DURATION (120s, shortened for test).
+        When heating valve stays open for VALVE_OPEN_MAX_DURATION (50s, shortened for test)
+        without main tank reaching setpoint, it closes the heating valve, runs the heating tank
+        pump for PUMP_REFILL_DURATION (135s, shortened for test), turns off the pump, and reopens
+        the heating valve.
         """
-        orig_delay = piUtils.HEATING_PUMP_START_DELAY
-        orig_duration = piUtils.HEATING_PUMP_RUN_DURATION
-        piUtils.HEATING_PUMP_START_DELAY = 0.08
-        piUtils.HEATING_PUMP_RUN_DURATION = 0.12
+        orig_open_max = piUtils.VALVE_OPEN_MAX_DURATION
+        orig_refill = piUtils.PUMP_REFILL_DURATION
+        piUtils.VALVE_OPEN_MAX_DURATION = 0.08
+        piUtils.PUMP_REFILL_DURATION = 0.12
         try:
             piUtils.heatingValveOpen = False
+            piUtils.coolingValveOpen = False
+            piUtils.reset_temperature_control_state()
             piUtils.heatingPump(False)
 
-            # Open heating valve
-            piUtils.heatingValve(True)
-            self.assertTrue(piUtils.heatingValveOpen)
+            # Trigger heating via 3 consecutive low main tank readings
+            for _ in range(3):
+                piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=24.5)
+            self.assertEqual(piUtils.heatingValvePosition, 100)
+            self.assertEqual(piUtils.coolingValvePosition, 0)
             # Pump must NOT be active immediately
             self.assertFalse(piUtils.heatingPumpActive)
 
-            # Wait for start delay -> pump activates
+            # Wait for 50s timeout -> valve closes and pump activates for refill
             self.assertTrue(self.wait_for(lambda: piUtils.heatingPumpActive, timeout=0.3))
+            self.assertEqual(piUtils.heatingValvePosition, 0)
 
-            # Wait for run duration -> pump deactivates
+            # Wait for refill duration -> pump deactivates and valve reopens
             self.assertTrue(self.wait_for(lambda: not piUtils.heatingPumpActive, timeout=0.4))
+            self.assertEqual(piUtils.heatingValvePosition, 100)
         finally:
-            piUtils.HEATING_PUMP_START_DELAY = orig_delay
-            piUtils.HEATING_PUMP_RUN_DURATION = orig_duration
+            piUtils.cancel_pump_timers()
+            piUtils.VALVE_OPEN_MAX_DURATION = orig_open_max
+            piUtils.PUMP_REFILL_DURATION = orig_refill
 
     def test_cooling_pump_activates_after_delay_and_deactivates_after_duration(self):
         """
-        Opening the cooling control valve schedules the cooling tank water pump to activate
-        after COOLING_PUMP_START_DELAY (40s, shortened for test) and deactivate after
-        COOLING_PUMP_RUN_DURATION (120s, shortened for test).
+        When cooling valve stays open for VALVE_OPEN_MAX_DURATION (50s, shortened for test)
+        without main tank reaching setpoint, it closes the cooling valve, runs the cooling tank
+        pump for PUMP_REFILL_DURATION (135s, shortened for test), turns off the pump, and reopens
+        the cooling valve.
         """
-        orig_delay = piUtils.COOLING_PUMP_START_DELAY
-        orig_duration = piUtils.COOLING_PUMP_RUN_DURATION
-        piUtils.COOLING_PUMP_START_DELAY = 0.08
-        piUtils.COOLING_PUMP_RUN_DURATION = 0.12
+        orig_open_max = piUtils.VALVE_OPEN_MAX_DURATION
+        orig_refill = piUtils.PUMP_REFILL_DURATION
+        piUtils.VALVE_OPEN_MAX_DURATION = 0.08
+        piUtils.PUMP_REFILL_DURATION = 0.12
         try:
+            piUtils.heatingValveOpen = False
             piUtils.coolingValveOpen = False
+            piUtils.reset_temperature_control_state()
             piUtils.coolingPump(False)
 
-            # Open cooling valve
-            piUtils.coolingValve(True)
-            self.assertTrue(piUtils.coolingValveOpen)
+            # Trigger cooling via 3 consecutive high main tank readings
+            for _ in range(3):
+                piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.5)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
             # Pump must NOT be active immediately
             self.assertFalse(piUtils.coolingPumpActive)
 
-            # Wait for start delay -> pump activates
+            # Wait for 50s timeout -> valve closes and pump activates for refill
             self.assertTrue(self.wait_for(lambda: piUtils.coolingPumpActive, timeout=0.3))
+            self.assertEqual(piUtils.coolingValvePosition, 0)
 
-            # Wait for run duration -> pump deactivates
+            # Wait for refill duration -> pump deactivates and valve reopens
             self.assertTrue(self.wait_for(lambda: not piUtils.coolingPumpActive, timeout=0.4))
+            self.assertEqual(piUtils.coolingValvePosition, 100)
         finally:
-            piUtils.COOLING_PUMP_START_DELAY = orig_delay
-            piUtils.COOLING_PUMP_RUN_DURATION = orig_duration
+            piUtils.cancel_pump_timers()
+            piUtils.VALVE_OPEN_MAX_DURATION = orig_open_max
+            piUtils.PUMP_REFILL_DURATION = orig_refill
 
     # -------------------------------------------------------------------------
     # 3. SENSOR-BASED HEATER & SETPOINT-LOWERED COOLDOWN PUMP LOGIC (3-READING VERIFICATION)

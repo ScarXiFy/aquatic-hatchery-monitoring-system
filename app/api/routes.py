@@ -48,7 +48,24 @@ def update_adjusting_state_for_reading(reading, targets=None):
     Updates server-side SETPOINT_ADJUSTING flags once a sensor reading reaches
     within the accepted optimal band of its setpoint (< 1.0°C for temperature
     and heating tank temperature, < 0.5 mg/L for dissolved oxygen).
+    While the initial startup priming/adjustment phase is running, keeps adjusting
+    flags aligned with startup completion so alarms stay suppressed until all
+    parameters (including the heating tank temperature) are fully adjusted.
     """
+    if piUtils.is_startup_adjusting():
+        startup_ready = {
+            "heating_tank_temperature": bool(piUtils._startup_heating_tank_ready),
+            "temperature": bool(piUtils._startup_main_temp_ready),
+            "dissolved_oxygen": bool(piUtils._startup_do_ready),
+        }
+        for metric, ready in startup_ready.items():
+            if ready:
+                SETPOINT_ADJUSTING[metric] = False
+                IS_SYSTEM_START[metric] = False
+            else:
+                SETPOINT_ADJUSTING[metric] = True
+        return
+
     if not reading:
         return
     if targets is None:
@@ -536,6 +553,15 @@ def set_maintenance_component_route():
                 break
         if raw_val is None or isinstance(raw_val, bool):
             return jsonify({"error": "bleed_valve opening must be one of 0, 33, 66, 100"}), 400
+        desired = raw_val
+    elif comp_name in ("heating_valve", "cooling_valve"):
+        raw_val = None
+        for key in ("state", "percent", "opening", "position", "value"):
+            if key in payload:
+                raw_val = payload[key]
+                break
+        if raw_val is None or isinstance(raw_val, bool):
+            return jsonify({"error": f"{comp_name} position must be one of 0, 90, 100"}), 400
         desired = raw_val
     else:
         if "state" in payload:

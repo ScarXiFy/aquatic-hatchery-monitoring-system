@@ -116,10 +116,11 @@ class TestMainValve(unittest.TestCase):
     def test_apply_temperature_control_stable_temp_alternation(self):
         """
         Test applyTemperatureControl maintains constant circulation at stable temperature:
-        - If last active was heating -> heating valve OFF, cooling valve ON (flow from cooling).
-        - If last active was cooling -> cooling valve OFF, heating valve ON (flow from heating).
+        - When heating: heating valve FULLY OPEN (100%), cooling valve FULLY CLOSED (0%).
+        - When cooling: cooling valve FULLY OPEN (100%), heating valve FULLY CLOSED (0%).
+        - When stabilized within setpoint tolerance: BOTH heating and cooling valves move
+          simultaneously to 90% closed (small opening for constant water flow).
         - Main valve is ALWAYS ON.
-        - At least one valve is ALWAYS ON.
         """
         # 1. Trigger heating (temp < desired, 3 consecutive readings)
         for _ in range(3):
@@ -130,11 +131,13 @@ class TestMainValve(unittest.TestCase):
                 secondary_temp=24.0,
             )
         self.assertTrue(piUtils.heatingValveOpen)
+        self.assertEqual(piUtils.heatingValvePosition, 100)
         self.assertFalse(piUtils.coolingValveOpen)
+        self.assertEqual(piUtils.coolingValvePosition, 0)
         self.assertTrue(piUtils.mainValveOpen)
         self.assertEqual(piUtils.last_temp_system, "heating")
 
-        # 2. Temperature stabilizes at setpoint (temp == desired) after heating
+        # 2. Temperature stabilizes at setpoint (temp == desired) after heating -> BOTH valves 90% closed
         piUtils.applyTemperatureControl(
             temperature=26.0,
             setpoint=26.0,
@@ -143,12 +146,11 @@ class TestMainValve(unittest.TestCase):
         )
         self.assertFalse(piUtils.heatingSystemActive)
         self.assertFalse(piUtils.coolingSystemActive)
-        # Last on was heating -> heating valve off, cooling valve on
-        self.assertFalse(piUtils.heatingValveOpen)
-        self.assertTrue(piUtils.coolingValveOpen)
+        self.assertEqual(piUtils.heatingValvePosition, 90)
+        self.assertEqual(piUtils.coolingValvePosition, 90)
+        self.assertEqual(piUtils.heatingValve90Origin, "open")
+        self.assertEqual(piUtils.coolingValve90Origin, "closed")
         self.assertTrue(piUtils.mainValveOpen)
-        # Verify at least one valve is open
-        self.assertTrue(piUtils.coolingValveOpen or piUtils.heatingValveOpen)
 
         # 3. Trigger cooling (temp > desired, 3 consecutive readings)
         for _ in range(3):
@@ -159,11 +161,13 @@ class TestMainValve(unittest.TestCase):
                 secondary_temp=28.0,
             )
         self.assertTrue(piUtils.coolingValveOpen)
+        self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertFalse(piUtils.heatingValveOpen)
+        self.assertEqual(piUtils.heatingValvePosition, 0)
         self.assertTrue(piUtils.mainValveOpen)
         self.assertEqual(piUtils.last_temp_system, "cooling")
 
-        # 4. Temperature stabilizes at setpoint (temp == desired) after cooling
+        # 4. Temperature stabilizes at setpoint (temp == desired) after cooling -> BOTH valves 90% closed
         piUtils.applyTemperatureControl(
             temperature=26.0,
             setpoint=26.0,
@@ -172,12 +176,11 @@ class TestMainValve(unittest.TestCase):
         )
         self.assertFalse(piUtils.heatingSystemActive)
         self.assertFalse(piUtils.coolingSystemActive)
-        # Last on was cooling -> cooling valve off, heating valve on
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertFalse(piUtils.coolingValveOpen)
+        self.assertEqual(piUtils.heatingValvePosition, 90)
+        self.assertEqual(piUtils.coolingValvePosition, 90)
+        self.assertEqual(piUtils.coolingValve90Origin, "open")
+        self.assertEqual(piUtils.heatingValve90Origin, "closed")
         self.assertTrue(piUtils.mainValveOpen)
-        # Verify at least one valve is open
-        self.assertTrue(piUtils.coolingValveOpen or piUtils.heatingValveOpen)
 
     def test_rpi_main_valve_control(self):
         """Test that main valve state updates in software and does NOT drive GPIO pin 24 (which is now cooling dir)."""

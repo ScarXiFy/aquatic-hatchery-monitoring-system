@@ -3,7 +3,13 @@ import time
 from flask import current_app, request
 
 from app.sensors.simulator import start_sensor_simulator
-from app.api.piUtils import initializeBleedValveMotor, initializeValveMotorStates, initializeLed, mainValve
+from app.api.piUtils import (
+    initializeBleedValveMotor,
+    initializeValveMotorStates,
+    initializeLed,
+    mainValve,
+    begin_initial_startup,
+)
 
 SERVER_BOOT_TIME = time.time()
 _simulator_started = False
@@ -117,6 +123,7 @@ def start_background_simulator(socketio):
     initializeValveMotorStates(app)
     initializeLed(app)
     mainValve(True)
+    begin_initial_startup(app)
     socketio.start_background_task(
         start_sensor_simulator,
         socketio,

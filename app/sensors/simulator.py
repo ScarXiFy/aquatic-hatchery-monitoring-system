@@ -11,6 +11,7 @@ from app.api.piUtils import (
     applyTemperatureControl,
     applyHeatingTankControl,
     applyDissolvedOxygenControl,
+    run_automated_control_cycle,
     is_maintenance_mode,
     read_temp_sensor,
     read_secondary_temp_sensor,
@@ -260,20 +261,17 @@ def start_sensor_simulator(socketio, app):
             secondary_temp = reading.get("mixing_temperature")
             if secondary_temp is None:
                 secondary_temp = read_secondary_temp_sensor()
-            # Automated controls only run in normal mode (paused during maintenance mode):
+            # Automated controls & startup adjustment sequence only run in normal mode (paused during maintenance mode):
             if not is_maintenance_mode():
-                applyTemperatureControl(
-                    reading["temperature"],
-                    targets.get("temperature_setpoint", 26.0),
+                run_automated_control_cycle(
+                    temperature=reading["temperature"],
+                    temp_setpoint=targets.get("temperature_setpoint", 26.0),
                     secondary_temp=secondary_temp,
+                    heating_tank_temp=heating_tank_temp,
+                    heating_tank_setpoint=targets.get("heating_tank_setpoint", 40.0),
+                    do_level=reading["dissolved_oxygen"],
+                    do_setpoint=targets.get("dissolved_oxygen_setpoint", 7.2),
                 )
-                applyHeatingTankControl(
-                    heating_tank_temp,
-                    targets.get("heating_tank_setpoint", 40.0),
-                )
-                applyDissolvedOxygenControl(
-                    reading["dissolved_oxygen"],
-                    targets.get("dissolved_oxygen_setpoint", 7.2),
-                )
+                update_adjusting_state_for_reading(reading, targets)
 
             socketio.sleep(interval)

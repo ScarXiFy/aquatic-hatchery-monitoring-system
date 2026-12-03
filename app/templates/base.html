@@ -344,25 +344,41 @@
           </div>
 
           <!-- Heating Tank Valve -->
-          <div class="maint-card" data-maint-card="heating_valve">
+          <div class="maint-card maint-card-valve" data-maint-card="heating_valve">
             <div class="maint-card-top">
               <h3>Heating Tank Valve</h3>
-              <span class="maint-state-pill" id="maint-status-heating_valve">CLOSED</span>
+              <span class="maint-state-pill" id="maint-status-heating_valve">0%</span>
             </div>
-            <button type="button" class="maint-toggle-btn" data-maint-component="heating_valve" data-maint-kind="valve" aria-pressed="false" disabled>
-              Open Valve
-            </button>
+            <div class="maint-valve-btn-group" role="group" aria-label="Heating tank valve position">
+              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="heating_valve" data-maint-valve-value="0" title="Fully closed (0%)" aria-pressed="true" disabled>
+                0%
+              </button>
+              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="heating_valve" data-maint-valve-value="90" title="90% closed (small opening)" aria-pressed="false" disabled>
+                90% Closed
+              </button>
+              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="heating_valve" data-maint-valve-value="100" title="Fully open (100%)" aria-pressed="false" disabled>
+                100%
+              </button>
+            </div>
           </div>
 
           <!-- Cooling Tank Valve -->
-          <div class="maint-card" data-maint-card="cooling_valve">
+          <div class="maint-card maint-card-valve" data-maint-card="cooling_valve">
             <div class="maint-card-top">
               <h3>Cooling Tank Valve</h3>
-              <span class="maint-state-pill" id="maint-status-cooling_valve">CLOSED</span>
+              <span class="maint-state-pill" id="maint-status-cooling_valve">100%</span>
             </div>
-            <button type="button" class="maint-toggle-btn" data-maint-component="cooling_valve" data-maint-kind="valve" aria-pressed="false" disabled>
-              Open Valve
-            </button>
+            <div class="maint-valve-btn-group" role="group" aria-label="Cooling tank valve position">
+              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="cooling_valve" data-maint-valve-value="0" title="Fully closed (0%)" aria-pressed="false" disabled>
+                0%
+              </button>
+              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="cooling_valve" data-maint-valve-value="90" title="90% closed (small opening)" aria-pressed="false" disabled>
+                90% Closed
+              </button>
+              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="cooling_valve" data-maint-valve-value="100" title="Fully open (100%)" aria-pressed="true" disabled>
+                100%
+              </button>
+            </div>
           </div>
 
           <!-- Heating Tank Water Pump -->

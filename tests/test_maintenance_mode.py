@@ -17,8 +17,15 @@ class TestMaintenanceModeBackend(unittest.TestCase):
         piUtils.heaterActive = True
         piUtils.heatingSystemActive = False
         piUtils.heatingValveOpen = False
+        piUtils.heatingValvePosition = 0
+        piUtils.heatingValve90Origin = None
+        piUtils._last_synced_heating_valve_open = False
         piUtils.coolingValveOpen = True
+        piUtils.coolingValvePosition = 100
+        piUtils.coolingValve90Origin = None
+        piUtils._last_synced_cooling_valve_open = True
         piUtils.coolingSystemActive = True
+        piUtils.peltiersActive = True
         piUtils._dosvcounter = 1  # Valve 1 OPEN, Valve 2 CLOSED
         piUtils.doSolenoidValveOpen = True
         piUtils.doBleedValvePercent = 33.0
@@ -47,8 +54,8 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             state["components"],
             {
                 "heater": True,
-                "heating_valve": False,
-                "cooling_valve": True,
+                "heating_valve": 0,
+                "cooling_valve": 100,
                 "peltiers": True,
                 "aerator_valve_1": True,
                 "aerator_valve_2": False,
@@ -61,8 +68,8 @@ class TestMaintenanceModeBackend(unittest.TestCase):
 
         # Flip every component to the opposite state in maintenance mode
         piUtils.set_maintenance_component("heater", False)
-        piUtils.set_maintenance_component("heating_valve", True)
-        piUtils.set_maintenance_component("cooling_valve", False)
+        piUtils.set_maintenance_component("heating_valve", 100)
+        piUtils.set_maintenance_component("cooling_valve", 0)
         piUtils.set_maintenance_component("peltiers", False)
         piUtils.set_maintenance_component("aerator_valve_1", False)
         piUtils.set_maintenance_component("aerator_valve_2", True)
@@ -74,14 +81,15 @@ class TestMaintenanceModeBackend(unittest.TestCase):
         # Verify no pump timers were scheduled by opening valves in maintenance mode
         self.assertIsNone(piUtils._heating_pump_start_timer)
         self.assertIsNone(piUtils._cooling_pump_start_timer)
+        self.assertIsNone(piUtils._valve_open_timer)
 
         mid_state = piUtils.get_maintenance_state()
         self.assertEqual(
             mid_state["components"],
             {
                 "heater": False,
-                "heating_valve": True,
-                "cooling_valve": False,
+                "heating_valve": 100,
+                "cooling_valve": 0,
                 "peltiers": False,
                 "aerator_valve_1": False,
                 "aerator_valve_2": True,
@@ -91,6 +99,19 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 "mixing_fan": False,
             },
         )
+
+        # Test discrete heating/cooling valve positions: 0, 90, 100
+        for opening in (0, 90, 100):
+            h_state = piUtils.set_maintenance_component("heating_valve", opening)
+            self.assertEqual(h_state["components"]["heating_valve"], opening)
+            c_state = piUtils.set_maintenance_component("cooling_valve", opening)
+            self.assertEqual(c_state["components"]["cooling_valve"], opening)
+
+        # Invalid heating/cooling valve positions must raise ValueError
+        for valve_name in ("heating_valve", "cooling_valve"):
+            for invalid in (33, 50, -1, 101, True, False, "abc"):
+                with self.assertRaises(ValueError):
+                    piUtils.set_maintenance_component(valve_name, invalid)
 
         # Test all discrete bleed valve positions: 0, 33, 66, 100
         for opening in (0, 33, 66, 100):
@@ -121,8 +142,8 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             reverted["components"],
             {
                 "heater": True,
-                "heating_valve": False,
-                "cooling_valve": True,
+                "heating_valve": 0,
+                "cooling_valve": 100,
                 "peltiers": True,
                 "aerator_valve_1": True,
                 "aerator_valve_2": False,
@@ -136,7 +157,9 @@ class TestMaintenanceModeBackend(unittest.TestCase):
         self.assertEqual(piUtils.doBleedValvePercent, 33.0)
         self.assertTrue(piUtils.heaterActive)
         self.assertFalse(piUtils.heatingValveOpen)
+        self.assertEqual(piUtils.heatingValvePosition, 0)
         self.assertTrue(piUtils.coolingValveOpen)
+        self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertTrue(piUtils.coolingSystemActive)
         self.assertFalse(piUtils.heatingPumpActive)
         self.assertTrue(piUtils.coolingPumpActive)
@@ -197,9 +220,9 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             mock_gpio.output.assert_any_call(piUtils.coolingPumpPin, mock_gpio.HIGH)
             mock_gpio.output.assert_any_call(piUtils.mixerPin, mock_gpio.HIGH)
 
-            # Heating valve OPEN (was CLOSED -> steps CCW once; second OPEN is no-op)
-            piUtils.set_maintenance_component("heating_valve", True)
-            piUtils.set_maintenance_component("heating_valve", True)
+            # Heating valve OPEN (was CLOSED 0% -> steps CCW once; second 100% is no-op)
+            piUtils.set_maintenance_component("heating_valve", 100)
+            piUtils.set_maintenance_component("heating_valve", 100)
             self.assertEqual(mock_step.call_count, 1)
             mock_step.assert_called_with(
                 piUtils.heatValveEnablePin,
@@ -248,19 +271,22 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             piUtils.set_maintenance_component("flux_capacitor", True)
 
     def test_maintenance_cooling_valve_uses_114_steps_dir1_open_dir0_close(self):
-        """Verify maintenance cooling valve closes with dir=0 (114 steps) and opens with dir=1 (114 steps)."""
+        """Verify maintenance cooling valve closes with dir=0 (114 steps) and opens with dir=1 (114 steps), plus 90% closed step counts."""
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
         mock_gpio.LOW = 0
         piUtils.coolingValveOpen = True
+        piUtils.coolingValvePosition = 100
+        piUtils.coolingValve90Origin = None
+        piUtils._last_synced_cooling_valve_open = True
 
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
              patch.object(piUtils, "_step_valve_motor") as mock_step:
             piUtils.enter_maintenance_mode()
 
-            # Close cooling valve -> dir=0, 114 steps
-            piUtils.set_maintenance_component("cooling_valve", False)
+            # Close cooling valve (100 -> 0) -> dir=0, 114 steps
+            piUtils.set_maintenance_component("cooling_valve", 0)
             mock_step.assert_called_with(
                 piUtils.coolValveEnablePin,
                 piUtils.coolValveDirPin,
@@ -269,7 +295,51 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 114,
             )
 
-            # Exit maintenance mode -> reverts cooling valve to OPEN (dir=1, 114 steps)
+            # Closed to 90% closed (0 -> 90) -> dir=1 (open), 22 steps
+            mock_step.reset_mock()
+            piUtils.set_maintenance_component("cooling_valve", 90)
+            mock_step.assert_called_with(
+                piUtils.coolValveEnablePin,
+                piUtils.coolValveDirPin,
+                piUtils.coolValvePulPin,
+                1,
+                22,
+            )
+
+            # 90% (from closed) to fully open (90 -> 100) -> dir=1 (open), 92 steps
+            mock_step.reset_mock()
+            piUtils.set_maintenance_component("cooling_valve", 100)
+            mock_step.assert_called_with(
+                piUtils.coolValveEnablePin,
+                piUtils.coolValveDirPin,
+                piUtils.coolValvePulPin,
+                1,
+                92,
+            )
+
+            # Open to 90% closed (100 -> 90) -> dir=0 (close), 102 steps
+            mock_step.reset_mock()
+            piUtils.set_maintenance_component("cooling_valve", 90)
+            mock_step.assert_called_with(
+                piUtils.coolValveEnablePin,
+                piUtils.coolValveDirPin,
+                piUtils.coolValvePulPin,
+                0,
+                102,
+            )
+
+            # 90% (from open) to fully closed (90 -> 0) -> dir=0 (close), 12 steps
+            mock_step.reset_mock()
+            piUtils.set_maintenance_component("cooling_valve", 0)
+            mock_step.assert_called_with(
+                piUtils.coolValveEnablePin,
+                piUtils.coolValveDirPin,
+                piUtils.coolValvePulPin,
+                0,
+                12,
+            )
+
+            # Exit maintenance mode -> reverts cooling valve 0 -> 100 (dir=1, 114 steps)
             mock_step.reset_mock()
             piUtils.exit_maintenance_mode()
             mock_step.assert_called_with(
@@ -371,6 +441,28 @@ class TestMaintenanceModeAPIAndUI(unittest.TestCase):
         self.assertFalse(res_both.get_json()["components"]["aerator_valve_1"])
         self.assertFalse(res_both.get_json()["components"]["aerator_valve_2"])
 
+        # Set heating & cooling valves via API (0, 90, 100)
+        for valve_name in ("heating_valve", "cooling_valve"):
+            for opening in (0, 90, 100):
+                res_valve = self.client.post(
+                    "/api/maintenance/component",
+                    json={"component": valve_name, "state": opening},
+                )
+                self.assertEqual(res_valve.status_code, 200)
+                self.assertEqual(res_valve.get_json()["components"][valve_name], opening)
+
+            res_valve_bad = self.client.post(
+                "/api/maintenance/component",
+                json={"component": valve_name, "state": 50},
+            )
+            self.assertEqual(res_valve_bad.status_code, 400)
+
+            res_valve_bool = self.client.post(
+                "/api/maintenance/component",
+                json={"component": valve_name, "state": True},
+            )
+            self.assertEqual(res_valve_bool.status_code, 400)
+
         # Set bleed valve opening via API (0, 33, 66, 100)
         for opening in (0, 33, 66, 100):
             res_bleed = self.client.post(
@@ -409,8 +501,16 @@ class TestMaintenanceModeAPIAndUI(unittest.TestCase):
             'id="maintenance-modal-overlay"',
             'id="maintenance-mode-toggle-btn"',
             'data-maint-component="heater"',
-            'data-maint-component="heating_valve"',
-            'data-maint-component="cooling_valve"',
+            'data-maint-card="heating_valve"',
+            'id="maint-status-heating_valve"',
+            'data-maint-valve="heating_valve" data-maint-valve-value="0"',
+            'data-maint-valve="heating_valve" data-maint-valve-value="90"',
+            'data-maint-valve="heating_valve" data-maint-valve-value="100"',
+            'data-maint-card="cooling_valve"',
+            'id="maint-status-cooling_valve"',
+            'data-maint-valve="cooling_valve" data-maint-valve-value="0"',
+            'data-maint-valve="cooling_valve" data-maint-valve-value="90"',
+            'data-maint-valve="cooling_valve" data-maint-valve-value="100"',
             'data-maint-component="peltiers"',
             'data-maint-component="heating_pump"',
             'data-maint-component="cooling_pump"',

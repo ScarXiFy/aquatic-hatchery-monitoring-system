@@ -3234,6 +3234,18 @@ input:focus-visible {
   grid-column: 1 / -1;
 }
 
+.maint-valve-btn-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+.maint-valve-btn {
+  padding: 8px 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .maint-bleed-btn-group {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

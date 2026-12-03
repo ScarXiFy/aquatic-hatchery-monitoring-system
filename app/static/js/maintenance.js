@@ -3,8 +3,8 @@
     active: false,
     components: {
       heater: false,
-      heating_valve: false,
-      cooling_valve: true,
+      heating_valve: 0,
+      cooling_valve: 100,
       peltiers: false,
       aerator_valve_1: true,
       aerator_valve_2: true,
@@ -19,18 +19,19 @@
   let socketListenerBound = false;
 
   const VALVE_COMPONENTS = new Set([
-    "heating_valve",
-    "cooling_valve",
     "aerator_valve_1",
     "aerator_valve_2",
   ]);
+
+  const PERCENT_VALVE_COMPONENTS = [
+    "heating_valve",
+    "cooling_valve",
+  ];
 
   const ALL_COMPONENTS = [
     "heater",
     "peltiers",
     "mixing_fan",
-    "heating_valve",
-    "cooling_valve",
     "heating_pump",
     "cooling_pump",
     "aerator_valve_1",
@@ -105,6 +106,33 @@
       }
     });
 
+    // Update Heating & Cooling Valve panels (0%, 90% Closed, 100%)
+    PERCENT_VALVE_COMPONENTS.forEach((key) => {
+      const rawVal = components[key];
+      const valveVal =
+        typeof rawVal === "boolean"
+          ? rawVal
+            ? 100
+            : 0
+          : Number.isFinite(Number(rawVal))
+            ? Math.round(Number(rawVal))
+            : 0;
+      const pill = getEl(`maint-status-${key}`);
+      if (pill) {
+        pill.textContent = valveVal === 90 ? "90% Closed" : `${valveVal}%`;
+        pill.classList.toggle("is-on", valveVal > 0);
+      }
+      document
+        .querySelectorAll(`[data-maint-valve="${key}"][data-maint-valve-value]`)
+        .forEach((btn) => {
+          const btnVal = Number(btn.getAttribute("data-maint-valve-value"));
+          const isSelected = btnVal === valveVal;
+          btn.disabled = !isActive || requestInFlight;
+          btn.setAttribute("aria-pressed", String(isSelected));
+          btn.classList.toggle("is-on", isSelected);
+        });
+    });
+
     // Update Bleed Valve panel (0%, 33%, 66%, 100%)
     const bleedVal = Number.isFinite(Number(components.bleed_valve))
       ? Math.round(Number(components.bleed_valve))
@@ -172,7 +200,9 @@
     requestInFlight = true;
     renderState();
 
-    const payloadState = component === "bleed_valve" ? Number(state) : Boolean(state);
+    const isPercentValve =
+      component === "bleed_valve" || PERCENT_VALVE_COMPONENTS.includes(component);
+    const payloadState = isPercentValve ? Number(state) : Boolean(state);
 
     try {
       const res = await fetch("/api/maintenance/component", {
@@ -254,6 +284,16 @@
         if (!component || !maintenanceState.active) return;
         const current = Boolean(maintenanceState.components[component]);
         setComponentState(component, !current);
+      });
+    });
+
+    document.querySelectorAll("[data-maint-valve][data-maint-valve-value]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!maintenanceState.active) return;
+        const component = btn.getAttribute("data-maint-valve");
+        const position = Number(btn.getAttribute("data-maint-valve-value"));
+        if (!component || !Number.isFinite(position)) return;
+        setComponentState(component, position);
       });
     });
 
