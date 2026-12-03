@@ -40,7 +40,11 @@
         <div class="gauge-grid">
           <div class="gauge-column-stacked">
             <article class="gauge-card" data-metric-card="temperature">
-              <div class="circular-gauge" data-gauge="temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
+              <div class="circular-gauge" data-gauge="temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981; --setpoint-angle: 90deg; --setpoint-cos: 0; --setpoint-sin: 1;">
+                <div class="gauge-setpoint-arm" data-gauge-setpoint="temperature" aria-hidden="true">
+                  <span class="gauge-setpoint-line"></span>
+                </div>
+                <span class="gauge-setpoint-value" id="temperature-setpoint-value" title="Main temperature setpoint">26&deg;C</span>
                 <div class="gauge-center">
                   <strong id="temperature-value">--</strong>
                   <span>&deg;C</span>
@@ -51,7 +55,11 @@
             </article>
 
             <article class="gauge-card" data-metric-card="heating_tank_temperature">
-              <div class="circular-gauge" data-gauge="heating_tank_temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
+              <div class="circular-gauge" data-gauge="heating_tank_temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981; --setpoint-angle: 105deg; --setpoint-cos: -0.2588; --setpoint-sin: 0.9659;">
+                <div class="gauge-setpoint-arm" data-gauge-setpoint="heating_tank_temperature" aria-hidden="true">
+                  <span class="gauge-setpoint-line"></span>
+                </div>
+                <span class="gauge-setpoint-value" id="heating_tank_temperature-setpoint-value" title="Heating tank temperature setpoint">40&deg;C</span>
                 <div class="gauge-center">
                   <strong id="heating_tank_temperature-value">--</strong>
                   <span>&deg;C</span>
@@ -63,7 +71,11 @@
           </div>
 
           <article class="gauge-card" data-metric-card="dissolved_oxygen">
-            <div class="circular-gauge" data-gauge="dissolved_oxygen" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
+            <div class="circular-gauge" data-gauge="dissolved_oxygen" style="--gauge-progress: 0deg; --gauge-color: #10b981; --setpoint-angle: 90deg; --setpoint-cos: 0; --setpoint-sin: 1;">
+              <div class="gauge-setpoint-arm" data-gauge-setpoint="dissolved_oxygen" aria-hidden="true">
+                <span class="gauge-setpoint-line"></span>
+              </div>
+              <span class="gauge-setpoint-value" id="dissolved_oxygen-setpoint-value" title="Dissolved oxygen setpoint">7.2 mg/L</span>
               <div class="gauge-center">
                 <strong id="dissolved_oxygen-value">--</strong>
                 <span>mg/L</span>
@@ -109,7 +121,7 @@
           <!-- Sliders Section -->
           <div class="controls-sliders-panel">
             <label class="control-row">
-              <span class="control-label">Temperature</span>
+              <span class="control-label">Main Tank Temperature</span>
               <output id="temperature_setpoint-output">26&deg;C</output>
               <input data-control-slider="temperature_setpoint" type="range" min="15" max="35" value="26" step="1">
               <small>15&deg;C</small>

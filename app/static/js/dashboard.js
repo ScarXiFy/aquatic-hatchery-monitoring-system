@@ -595,6 +595,68 @@
     return clamp(ratio, 0, 1) * 180;
   }
 
+  function formatSetpointLabel(metric, value) {
+    const num = Number(value);
+    if (value === null || value === undefined || value === "" || Number.isNaN(num)) {
+      return "--";
+    }
+    if (metric === "temperature" || metric === "heating_tank_temperature") {
+      return num % 1 === 0 ? `${num}°C` : `${num.toFixed(1)}°C`;
+    }
+    if (metric === "dissolved_oxygen") {
+      return `${num.toFixed(1)} mg/L`;
+    }
+    return formatValue(metric, num);
+  }
+
+  function updateSetpointOverlay(metric) {
+    const rule = regulatedThresholds[metric];
+    if (!rule) {
+      return;
+    }
+
+    const gaugeElement = document.querySelector(`[data-gauge="${metric}"]`);
+    if (!gaugeElement) {
+      return;
+    }
+
+    const setpoint = Number(controlState[rule.control]);
+    const labelElement = document.getElementById(`${metric}-setpoint-value`);
+    const armElement =
+      typeof gaugeElement.querySelector === "function"
+        ? gaugeElement.querySelector(".gauge-setpoint-arm")
+        : null;
+
+    if (Number.isNaN(setpoint)) {
+      if (labelElement) {
+        labelElement.textContent = "--";
+        labelElement.hidden = true;
+      }
+      if (armElement) {
+        armElement.hidden = true;
+      }
+      return;
+    }
+
+    const deg = gaugeDegrees(metric, setpoint);
+    const rad = (deg * Math.PI) / 180;
+    gaugeElement.style.setProperty("--setpoint-angle", `${deg}deg`);
+    gaugeElement.style.setProperty("--setpoint-cos", Math.cos(rad).toFixed(4));
+    gaugeElement.style.setProperty("--setpoint-sin", Math.sin(rad).toFixed(4));
+
+    if (armElement) {
+      armElement.hidden = false;
+    }
+    if (labelElement) {
+      labelElement.hidden = false;
+      labelElement.textContent = formatSetpointLabel(metric, setpoint);
+    }
+  }
+
+  function updateAllSetpointOverlays() {
+    Object.keys(regulatedThresholds).forEach((metric) => updateSetpointOverlay(metric));
+  }
+
   function updateGauge(metric, reading) {
     const config = getMetricConfig(metric);
     const valueElement = document.getElementById(`${metric}-value`);
@@ -603,6 +665,8 @@
     if (!config || !valueElement || !statusElement || !gaugeElement || !reading) {
       return;
     }
+
+    updateSetpointOverlay(metric);
 
     const rawValue = reading[metric];
     if (rawValue === null || rawValue === undefined || rawValue === "" || Number.isNaN(Number(rawValue))) {
@@ -1259,6 +1323,7 @@
         }
       });
       renderThresholds();
+      updateAllSetpointOverlays();
       if (latestReading) {
         checkAlertTriggers(latestReading);
       }
@@ -1361,6 +1426,7 @@
       updateControlState(ledSlider, false);
       updateSliderOutput(ledSlider);
     }
+    updateAllSetpointOverlays();
   }
 
   async function loadControls() {
@@ -1586,6 +1652,9 @@
         updateGauge("heating_tank_temperature", latestReading);
         updateNavStatus(latestReading);
         checkAlertTriggers(latestReading);
+      } else {
+        updateSetpointOverlay("temperature");
+        updateSetpointOverlay("heating_tank_temperature");
       }
     } else if (key === "heating_tank_setpoint") {
       if (recordChange) {
@@ -1596,6 +1665,8 @@
       upsertThresholdValue("heating_tank_temperature", value);
       if (latestReading) {
         updateGauge("heating_tank_temperature", latestReading);
+      } else {
+        updateSetpointOverlay("heating_tank_temperature");
       }
     } else if (key === "dissolved_oxygen_setpoint") {
       if (recordChange) {
@@ -1613,6 +1684,8 @@
         updateGauge("dissolved_oxygen", latestReading);
         updateNavStatus(latestReading);
         checkAlertTriggers(latestReading);
+      } else {
+        updateSetpointOverlay("dissolved_oxygen");
       }
     }
   }
@@ -1787,6 +1860,7 @@
       if (!isEditingThresholds()) {
         renderThresholds();
       }
+      updateAllSetpointOverlays();
       if (latestReading) {
         checkAlertTriggers(latestReading);
         updateGauges(latestReading);
@@ -1986,6 +2060,7 @@
     updateDateTime();
     setInterval(updateDateTime, 30000);
     bindControls();
+    updateAllSetpointOverlays();
     initializeHomeSlider();
     bindNotificationUI();
     bindFullscreenUI();

@@ -502,7 +502,8 @@ input:focus-visible {
 }
 
 .gauge-column-stacked .circular-gauge {
-  width: clamp(92px, 19vh, 162px);
+  width: clamp(86px, 17.5vh, 152px);
+  margin-top: clamp(14px, 2.2vh, 20px);
 }
 
 .gauge-column-stacked .circular-gauge::before {
@@ -552,6 +553,56 @@ input:focus-visible {
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.98);
   content: "";
+}
+
+.gauge-setpoint-arm {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  transform: rotate(calc(var(--setpoint-angle, 90deg) - 90deg));
+  transition: transform 220ms ease;
+}
+
+.gauge-setpoint-line {
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 3px;
+  height: calc(7.6% + 6px);
+  border-radius: 999px;
+  background: #f97316;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.94), 0 1px 3px rgba(15, 23, 42, 0.25);
+  transform: translateX(-50%);
+}
+
+.gauge-setpoint-value {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  left: calc(50% - 50% * var(--setpoint-cos, 0) - var(--setpoint-label-gap, 6px) * var(--setpoint-cos, 0));
+  top: calc(50% - 50% * var(--setpoint-sin, 1) - var(--setpoint-label-gap, 6px) * var(--setpoint-sin, 1));
+  transform: translate(calc(-50% - 50% * var(--setpoint-cos, 0)), -100%);
+  color: #ea580c;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.95);
+  transition: left 220ms ease, top 220ms ease, transform 220ms ease;
+}
+
+.gauge-column-stacked .gauge-setpoint-line {
+  width: 2.5px;
+  top: -2.5px;
+  height: calc(7.6% + 5px);
+}
+
+.gauge-column-stacked .gauge-setpoint-value {
+  --setpoint-label-gap: 5px;
+  font-size: clamp(10px, 1.35vh, 12px);
 }
 
 .gauge-center {
