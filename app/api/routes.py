@@ -289,7 +289,9 @@ def set_sliders():
         if prev_temp is None or float(prev_temp) != updates["temperature_setpoint"]:
             SETPOINT_UPDATED_AT["temperature"] = now_ms
             IS_SYSTEM_START["temperature"] = False
-            if latest_reading and latest_reading.get("temperature") is not None:
+            if piUtils.startupPhase == piUtils.STARTUP_PHASE_PRIMING:
+                SETPOINT_ADJUSTING["temperature"] = True
+            elif latest_reading and latest_reading.get("temperature") is not None:
                 SETPOINT_ADJUSTING["temperature"] = (
                     abs(float(latest_reading["temperature"]) - updates["temperature_setpoint"]) >= 1.0
                 )
@@ -300,7 +302,9 @@ def set_sliders():
         if prev_ht is None or float(prev_ht) != updates["heating_tank_setpoint"]:
             SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
             IS_SYSTEM_START["heating_tank_temperature"] = False
-            if latest_reading and latest_reading.get("heating_tank_temperature") is not None:
+            if piUtils.startupPhase == piUtils.STARTUP_PHASE_PRIMING:
+                SETPOINT_ADJUSTING["heating_tank_temperature"] = True
+            elif latest_reading and latest_reading.get("heating_tank_temperature") is not None:
                 SETPOINT_ADJUSTING["heating_tank_temperature"] = (
                     abs(float(latest_reading["heating_tank_temperature"]) - updates["heating_tank_setpoint"]) >= 1.0
                 )

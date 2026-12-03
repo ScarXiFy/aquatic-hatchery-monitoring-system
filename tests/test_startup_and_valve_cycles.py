@@ -848,6 +848,76 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
             piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
 
+    def test_adjusting_setpoint_during_initial_priming_never_activates_heater_or_cooler(self):
+        """
+        While initial startup refill pumps are still ON (STARTUP_PHASE_PRIMING),
+        adjusting the temperature or heating tank setpoint (via API or direct calls)
+        must NOT activate the heater, peltier cooler, or open heating/cooling valves.
+        """
+        orig_startup = piUtils.STARTUP_PUMP_DURATION
+        piUtils.STARTUP_PUMP_DURATION = 0.25
+        try:
+            client = self.app.test_client()
+            piUtils.begin_initial_startup(self.app)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertFalse(piUtils.heaterActive)
+            self.assertFalse(piUtils.peltiersActive)
+
+            # User adjusts setpoints via web API during initial refill
+            res = client.post(
+                "/api/controls/sliders",
+                json={"temperature_setpoint": 25.0, "heating_tank_setpoint": 38.0},
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(piUtils.heatingTankSetpoint, 38.0)
+            self.assertFalse(piUtils._heating_tank_setpoint_just_set)
+            self.assertTrue(res.get_json()["adjusting_state"]["temperature"])
+            self.assertTrue(res.get_json()["adjusting_state"]["heating_tank_temperature"])
+
+            # Repeated low/high sensor readings and direct control calls during priming must keep heater & cooler OFF
+            for _ in range(5):
+                piUtils.applyHeatingTankControl(25.0, setpoint=38.0)
+                piUtils.applyTemperatureControl(32.0, 25.0, secondary_temp=30.0)
+                piUtils.run_automated_control_cycle(
+                    temperature=32.0,
+                    temp_setpoint=25.0,
+                    secondary_temp=30.0,
+                    heating_tank_temp=25.0,
+                    heating_tank_setpoint=38.0,
+                    do_level=7.2,
+                    do_setpoint=7.2,
+                )
+                self.assertFalse(piUtils.heaterActive)
+                self.assertFalse(piUtils.peltiersActive)
+                self.assertFalse(piUtils.coolingSystemActive)
+                self.assertFalse(piUtils.heatingSystemActive)
+                self.assertEqual(piUtils.heatingValvePosition, 0)
+                self.assertEqual(piUtils.coolingValvePosition, 0)
+
+            # Once priming finishes, pumps turn OFF and peltiers activate; heater activates after 3 low readings
+            self.assertTrue(
+                self.wait_for(lambda: piUtils.startupPhase == piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST, timeout=0.6)
+            )
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils.peltiersActive)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=32.0,
+                    temp_setpoint=25.0,
+                    secondary_temp=30.0,
+                    heating_tank_temp=25.0,
+                    heating_tank_setpoint=38.0,
+                    do_level=7.2,
+                    do_setpoint=7.2,
+                )
+            self.assertTrue(piUtils.heaterActive)
+        finally:
+            piUtils.cancel_pump_timers()
+            piUtils.STARTUP_PUMP_DURATION = orig_startup
+
     # -------------------------------------------------------------------------
     # 5. MAINTENANCE MODE JS PERCENTAGE VALVE CONTROLS
     # -------------------------------------------------------------------------

@@ -1690,11 +1690,19 @@ def set_heating_tank_setpoint(setpoint: float):
     except (TypeError, ValueError):
         return
     heatingTankSetpoint = max(HEATING_TANK_MIN_SETPOINT, min(HEATING_TANK_MAX_SETPOINT, val))
-    _heating_tank_setpoint_just_set = True
     _heating_tank_consecutive_low = 0
     _heating_tank_consecutive_at_or_above = 0
     _heating_tank_consecutive_optimal = 0
     _heating_tank_consecutive_high = 0
+    if startupPhase == STARTUP_PHASE_PRIMING:
+        # During initial startup priming, record the new setpoint without triggering heater/cooler/cooldown pump
+        _heating_tank_setpoint_just_set = False
+        if heaterActive:
+            _set_heater_relay(False)
+        if peltiersActive:
+            _set_peltiers_relay(False)
+    else:
+        _heating_tank_setpoint_just_set = True
     print(f"[CONTROL] Heating tank setpoint updated -> {heatingTankSetpoint:.2f}C")
 
 
@@ -1726,6 +1734,17 @@ def applyHeatingTankControl(
     global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
 
     if maintenanceModeActive:
+        return
+
+    if startupPhase == STARTUP_PHASE_PRIMING:
+        # Never activate heater or cooldown pump while initial startup priming pumps are still running
+        _heating_tank_consecutive_low = 0
+        _heating_tank_consecutive_at_or_above = 0
+        _heating_tank_consecutive_optimal = 0
+        _heating_tank_consecutive_high = 0
+        _heating_tank_setpoint_just_set = False
+        if heaterActive:
+            _set_heater_relay(False)
         return
 
     if setpoint is not None:
@@ -1878,6 +1897,17 @@ def applyTemperatureControl(
 
     if maintenanceModeActive:
         return
+
+    if startupPhase == STARTUP_PHASE_PRIMING:
+        # Never activate cooling/heating systems or open valves while initial startup priming pumps are running
+        _temp_consecutive_high = 0
+        _temp_consecutive_low = 0
+        if heaterActive:
+            _set_heater_relay(False)
+        if peltiersActive:
+            _set_peltiers_relay(False)
+        return
+
     high = round(setpoint + tolerance, 4)
     low  = round(setpoint - tolerance, 4)
 
@@ -2219,6 +2249,11 @@ def run_automated_control_cycle(
         return
 
     if startupPhase == STARTUP_PHASE_PRIMING:
+        # Keep all temperature systems (heater & peltier cooler) strictly OFF while initial refill pumps are running
+        if heaterActive:
+            _set_heater_relay(False)
+        if peltiersActive:
+            _set_peltiers_relay(False)
         # Dissolved oxygen is independent of the heating/cooling tanks and can adjust even while priming/warming up
         if do_level is not None and do_setpoint is not None:
             applyDissolvedOxygenControl(do_level, do_setpoint)
@@ -2311,6 +2346,7 @@ def applyDissolvedOxygenControl(do_level: float, setpoint: float, tolerance: flo
 
     if maintenanceModeActive:
         return
+
     high = round(setpoint + tolerance, 4)
     low  = round(setpoint - tolerance, 4)
 
