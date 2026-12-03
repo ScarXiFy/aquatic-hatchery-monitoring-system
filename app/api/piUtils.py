@@ -813,7 +813,7 @@ _valve_motor_lock = threading.Lock()
 def _step_valve_motor(enable_pin: int, dir_pin: int, pul_pin: int, direction, steps: int = VALVE_STEP_AMOUNT):
     """
     Steps a valve stepper motor driver:
-    - enable_pin: active LOW (MOTOR_ENABLE)
+    - enable_pin: active LOW (MOTOR_ENABLE during motion, MOTOR_DISABLE when idle)
     - dir_pin: CW (close) or CCW (open)
     - pul_pin: step pulse pin
     """
@@ -832,6 +832,11 @@ def _step_valve_motor(enable_pin: int, dir_pin: int, pul_pin: int, direction, st
         except Exception as e:
             logging.error(f"[RPI] GPIO failure during valve motor movement on pin {pul_pin}: {e}")
             print(f"[RPI] GPIO failure during valve motor movement on pin {pul_pin}: {e}")
+        finally:
+            try:
+                GPIO.output(enable_pin, MOTOR_DISABLE)
+            except Exception as e:
+                logging.error(f"[RPI] Failed to disable valve motor on enable pin {enable_pin}: {e}")
 
 def _validate_water_valve_position(value) -> int:
     """
@@ -1379,7 +1384,7 @@ def initializeBleedValveMotor(app=None):
         global motorInit, doBleedValvePercent
         from app.models import load_motor_state
 
-        enableBleedValveMotor()
+        disableBleedValveMotor()
 
         saved_pos = load_motor_state("bleed_valve")
         if saved_pos is None or not isinstance(saved_pos, int):
@@ -1410,8 +1415,9 @@ def setDoBleedValveMotor(target_percent: float):
     """
     Control Wantai 42bygh610-1 stepper motor for the bleed valve across 4 discrete positions:
     0%, 33%, 66%, and 100%.
+    Enables the driver only during stepping and disables it immediately afterward.
     """
-    global doBleedValvePercent
+    global doBleedValvePercent, bleedValveDriverEnabled
 
     if not motorInit:
         logging.critical("[RPI] Bleed valve motor not initialized! Movement skipped.")
@@ -1444,15 +1450,30 @@ def setDoBleedValveMotor(target_percent: float):
 
     print(f"[RPI] Bleed valve moving to {target_percent}%")
 
-    try:
-        GPIO.output(bleedValveEnablePin, GPIO.LOW)
-        GPIO.output(bleedValveDirPin, direction)
-        for _ in range(total_steps):
-            GPIO.output(bleedValveStepPin, GPIO.HIGH)
-            time.sleep(STEP_DELAY)
-            GPIO.output(bleedValveStepPin, GPIO.LOW)
-            time.sleep(STEP_DELAY)
+    moved = False
+    with _valve_motor_lock:
+        try:
+            GPIO.output(bleedValveEnablePin, GPIO.LOW)
+            bleedValveDriverEnabled = True
+            GPIO.output(bleedValveDirPin, direction)
+            time.sleep(0.0001)
+            for _ in range(total_steps):
+                GPIO.output(bleedValveStepPin, GPIO.HIGH)
+                time.sleep(STEP_DELAY)
+                GPIO.output(bleedValveStepPin, GPIO.LOW)
+                time.sleep(STEP_DELAY)
+            moved = True
+        except Exception as e:
+            logging.error(f"[RPI] GPIO failure during bleed valve motor movement: {e}")
+            print(f"[RPI] GPIO failure during bleed valve motor movement: {e}")
+        finally:
+            try:
+                GPIO.output(bleedValveEnablePin, GPIO.HIGH)
+            except Exception as e:
+                logging.error(f"[RPI] Failed to disable bleed valve motor driver: {e}")
+            bleedValveDriverEnabled = False
 
+    if moved:
         doBleedValvePercent = positions[target_level]
         try:
             from app.models import save_motor_state
@@ -1460,9 +1481,6 @@ def setDoBleedValveMotor(target_percent: float):
         except Exception as e:
             logging.warning(f"Failed to persist motor state: {e}")
         print(f"[RPI] Bleed valve reached {doBleedValvePercent:.1f}%")
-    except Exception as e:
-        logging.error(f"[RPI] GPIO failure during bleed valve motor movement: {e}")
-        print(f"[RPI] GPIO failure during bleed valve motor movement: {e}")
 
 
 
@@ -1512,16 +1530,18 @@ if isRpiPresent:
     GPIO.setup(doSolenoidValve2, GPIO.OUT, initial=GPIO.LOW if _dosvcounter >= 2 else GPIO.HIGH)
 
     # Stepper motor pins for Heating Valve (enable=6, dir=13, pul=19)
-    GPIO.setup(heatValveEnablePin, GPIO.OUT)
-    GPIO.setup(heatValveDirPin, GPIO.OUT)
-    GPIO.setup(heatValvePulPin, GPIO.OUT)
-    GPIO.output(heatValveEnablePin, MOTOR_ENABLE)
+    # Keep driver disabled (HIGH) when idle; enabled only during stepping
+    GPIO.setup(heatValveEnablePin, GPIO.OUT, initial=MOTOR_DISABLE)
+    GPIO.setup(heatValveDirPin, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.setup(heatValvePulPin, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.output(heatValveEnablePin, MOTOR_DISABLE)
 
     # Stepper motor pins for Cooling Valve (enable=25, dir=24, pul=23)
-    GPIO.setup(coolValveEnablePin, GPIO.OUT)
-    GPIO.setup(coolValveDirPin, GPIO.OUT)
-    GPIO.setup(coolValvePulPin, GPIO.OUT)
-    GPIO.output(coolValveEnablePin, MOTOR_ENABLE)
+    # Keep driver disabled (HIGH) when idle; enabled only during stepping
+    GPIO.setup(coolValveEnablePin, GPIO.OUT, initial=MOTOR_DISABLE)
+    GPIO.setup(coolValveDirPin, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.setup(coolValvePulPin, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.output(coolValveEnablePin, MOTOR_DISABLE)
     # Initialize LED PWM via pigpio DMA PWM
     if isPigpioPresent and pigpio is not None:
         try:
@@ -1553,11 +1573,12 @@ if isRpiPresent:
             logging.error(f"[RPI] Failed to initialize fallback LED PWM: {e}")
 
     # Stepper motor (Wantai 42bygh610-1) setup for bleed valve
-    GPIO.setup(bleedValveDirPin, GPIO.OUT)
-    GPIO.setup(bleedValveStepPin, GPIO.OUT)
-    GPIO.setup(bleedValveEnablePin, GPIO.OUT)
-    GPIO.output(bleedValveEnablePin, GPIO.LOW)  # Enable driver (LOW = enabled)
-    bleedValveDriverEnabled = True
+    # Keep driver disabled (HIGH) when idle; enabled only during stepping
+    GPIO.setup(bleedValveDirPin, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.setup(bleedValveStepPin, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.setup(bleedValveEnablePin, GPIO.OUT, initial=MOTOR_DISABLE)
+    GPIO.output(bleedValveEnablePin, MOTOR_DISABLE)  # Disable driver when idle (HIGH = disabled)
+    bleedValveDriverEnabled = False
 
     setSourceValveState = setRpiSourceValveState
     setDrainValveState = setRpiDrainValveState
@@ -2607,13 +2628,16 @@ def _validate_bleed_valve_opening(value) -> tuple[int, int]:
 
 
 def _step_bleed_valve_motor(direction, total_steps: int):
-    """Step the bleed valve stepper motor driver by total_steps in the given direction."""
+    """Step the bleed valve stepper motor driver by total_steps in the given direction, then disable it."""
+    global bleedValveDriverEnabled
     if not (isRpiPresent and GPIO is not None):
         return
     with _valve_motor_lock:
         try:
             GPIO.output(bleedValveEnablePin, GPIO.LOW)
+            bleedValveDriverEnabled = True
             GPIO.output(bleedValveDirPin, direction)
+            time.sleep(0.0001)
             for _ in range(total_steps):
                 GPIO.output(bleedValveStepPin, GPIO.HIGH)
                 time.sleep(STEP_DELAY)
@@ -2622,6 +2646,12 @@ def _step_bleed_valve_motor(direction, total_steps: int):
         except Exception as e:
             logging.error(f"[RPI] GPIO failure during maintenance bleed valve movement: {e}")
             print(f"[RPI] GPIO failure during maintenance bleed valve movement: {e}")
+        finally:
+            try:
+                GPIO.output(bleedValveEnablePin, GPIO.HIGH)
+            except Exception as e:
+                logging.error(f"[RPI] Failed to disable bleed valve motor driver: {e}")
+            bleedValveDriverEnabled = False
 
 
 def is_maintenance_mode() -> bool:

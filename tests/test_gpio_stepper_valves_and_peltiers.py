@@ -135,7 +135,8 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
             # Open cooling valve (dir=1, 114 steps)
             piUtils.setRpiCoolingValve(True)
             self.assertTrue(piUtils.coolingValveOpen)
-            mock_gpio.output.assert_any_call(25, 0)  # enable pin LOW
+            self.assertEqual(mock_gpio.output.call_args_list[0], unittest.mock.call(25, 0))   # enable pin LOW before stepping
+            self.assertEqual(mock_gpio.output.call_args_list[-1], unittest.mock.call(25, 1))  # enable pin HIGH after stepping
             mock_gpio.output.assert_any_call(24, 1)  # dir=1 to open
             pulses_open = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(23, 1)]
             self.assertEqual(len(pulses_open), 114)
@@ -149,7 +150,8 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
             mock_gpio.reset_mock()
             piUtils.setRpiCoolingValve(False)
             self.assertFalse(piUtils.coolingValveOpen)
-            mock_gpio.output.assert_any_call(25, 0)  # enable pin LOW
+            self.assertEqual(mock_gpio.output.call_args_list[0], unittest.mock.call(25, 0))   # enable pin LOW before stepping
+            self.assertEqual(mock_gpio.output.call_args_list[-1], unittest.mock.call(25, 1))  # enable pin HIGH after stepping
             mock_gpio.output.assert_any_call(24, 0)  # dir=0 to close
             pulses_close = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(23, 1)]
             self.assertEqual(len(pulses_close), 114)
@@ -180,7 +182,8 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
             # Open heating valve (dir=0, 118 steps)
             piUtils.setRpiHeatingValve(True)
             self.assertTrue(piUtils.heatingValveOpen)
-            mock_gpio.output.assert_any_call(6, 0)   # enable pin LOW
+            self.assertEqual(mock_gpio.output.call_args_list[0], unittest.mock.call(6, 0))   # enable pin LOW before stepping
+            self.assertEqual(mock_gpio.output.call_args_list[-1], unittest.mock.call(6, 1))  # enable pin HIGH after stepping
             mock_gpio.output.assert_any_call(13, 0)  # dir=0 to open
             pulses_open = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(19, 1)]
             self.assertEqual(len(pulses_open), 118)
@@ -194,7 +197,8 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
             mock_gpio.reset_mock()
             piUtils.setRpiHeatingValve(False)
             self.assertFalse(piUtils.heatingValveOpen)
-            mock_gpio.output.assert_any_call(6, 0)   # enable pin LOW
+            self.assertEqual(mock_gpio.output.call_args_list[0], unittest.mock.call(6, 0))   # enable pin LOW before stepping
+            self.assertEqual(mock_gpio.output.call_args_list[-1], unittest.mock.call(6, 1))  # enable pin HIGH after stepping
             mock_gpio.output.assert_any_call(13, 1)  # dir=1 to close
             pulses_close = [c for c in mock_gpio.output.call_args_list if c == unittest.mock.call(19, 1)]
             self.assertEqual(len(pulses_close), 118)
@@ -203,6 +207,38 @@ class TestGpioStepperValvesAndPeltiers(unittest.TestCase):
             mock_gpio.reset_mock()
             piUtils.setRpiHeatingValve(False)
             self.assertEqual(len(mock_gpio.output.call_args_list), 0)
+
+    def test_step_valve_motor_disables_driver_even_on_error(self):
+        """Verify _step_valve_motor always sets enable_pin HIGH in finally even if stepping fails."""
+        mock_gpio = MagicMock()
+        mock_gpio.HIGH = 1
+        mock_gpio.LOW = 0
+
+        def fail_on_pulse(pin, val):
+            if pin == piUtils.heatValvePulPin:
+                raise RuntimeError("simulated GPIO fault")
+
+        mock_gpio.output.side_effect = fail_on_pulse
+
+        with patch.object(piUtils, "isRpiPresent", True), \
+             patch.object(piUtils, "GPIO", mock_gpio), \
+             patch("time.sleep", return_value=None):
+
+            piUtils._step_valve_motor(
+                piUtils.heatValveEnablePin,
+                piUtils.heatValveDirPin,
+                piUtils.heatValvePulPin,
+                0,
+                steps=10,
+            )
+            self.assertEqual(
+                mock_gpio.output.call_args_list[0],
+                unittest.mock.call(piUtils.heatValveEnablePin, piUtils.MOTOR_ENABLE),
+            )
+            self.assertEqual(
+                mock_gpio.output.call_args_list[-1],
+                unittest.mock.call(piUtils.heatValveEnablePin, piUtils.MOTOR_DISABLE),
+            )
 
     def test_cleanup_gpio_disables_steppers_and_peltiers(self):
         """Verify cleanupGpio disables both stepper motor drivers and all 8 peltiers."""
