@@ -178,10 +178,11 @@ _startup_do_ready = False
 _startup_pump_timer = None
 _startup_priming_deadline = None
 
-# 50-second valve-open / 2m 15s tank-refill cycle state
+# 50-second valve-open / tank-refill cycle state
 _valve_open_timer = None
 _valve_refill_timer = None
 _valve_open_cycle_target = None  # "heating" or "cooling" or None
+_valve_open_refill_active = False  # True while both pumps run during 50s open window after 90% -> 100%
 _valve_refill_active = None      # "heating" or "cooling" or None
 _valve_open_deadline = None
 _valve_refill_deadline = None
@@ -439,7 +440,7 @@ def cancel_pump_timers():
     global _cooling_pump_start_timer, _cooling_pump_stop_timer
     global _startup_pump_timer, _startup_priming_deadline
     global _valve_open_timer, _valve_refill_timer
-    global _valve_open_cycle_target, _valve_refill_active
+    global _valve_open_cycle_target, _valve_open_refill_active, _valve_refill_active
     global _valve_open_deadline, _valve_refill_deadline
     global _valve_90_wait_timer, _valve_90_pump_stop_timer
     global _valve_90_pump_active, _valve_90_wait_deadline, _valve_90_pump_stop_deadline
@@ -464,6 +465,7 @@ def cancel_pump_timers():
                 globals()[attr] = None
         _startup_priming_deadline = None
         _valve_open_cycle_target = None
+        _valve_open_refill_active = False
         _valve_refill_active = None
         _valve_open_deadline = None
         _valve_refill_deadline = None
@@ -472,10 +474,11 @@ def cancel_pump_timers():
         _valve_90_pump_stop_deadline = None
 
 
-def _stop_valve_90_pump_cycle():
+def _stop_valve_90_pump_cycle(stop_pumps: bool = True):
     """
-    Cancel the 8-minute 90%-closed top-up wait/run timers.
-    If the 1.5-minute top-up pumps are currently running, turns them OFF (unless held by another cycle).
+    Cancel the 90%-closed top-up wait/run timers.
+    If the 1.5-minute top-up pumps are currently running and `stop_pumps` is True,
+    turns them OFF (unless held by another cycle).
     """
     global _valve_90_wait_timer, _valve_90_pump_stop_timer
     global _valve_90_pump_active, _valve_90_wait_deadline, _valve_90_pump_stop_deadline
@@ -498,17 +501,27 @@ def _stop_valve_90_pump_cycle():
         _valve_90_pump_stop_deadline = None
         _valve_90_pump_active = False
 
-        if was_active:
-            if not _heating_pump_cooldown_active and _valve_refill_active != "heating" and startupPhase != STARTUP_PHASE_PRIMING:
+        if was_active and stop_pumps:
+            if (
+                not _heating_pump_cooldown_active
+                and _valve_refill_active != "heating"
+                and not _valve_open_refill_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
                 heatingPump(False)
-            if _valve_refill_active != "cooling" and startupPhase != STARTUP_PHASE_PRIMING:
+            if (
+                _valve_refill_active != "cooling"
+                and not _valve_open_refill_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
                 coolingPump(False)
 
 
 def _on_valve_90_pump_stop():
     """
     Called after VALVE_90_PUMP_RUN_DURATION (1.5 minutes = 90s) of 90%-closed top-up pumping:
-    Turns OFF both heating and cooling pumps and restarts the 8-minute wait timer if valves remain at 90%.
+    Turns OFF both heating and cooling pumps and starts the VALVE_90_PUMP_INTERVAL wait timer
+    if valves remain at 90%.
     """
     global _valve_90_pump_stop_timer, _valve_90_pump_stop_deadline, _valve_90_pump_active
     with _pump_lock:
@@ -518,9 +531,13 @@ def _on_valve_90_pump_stop():
         _valve_90_pump_stop_deadline = None
         _valve_90_pump_active = False
 
-        if not _heating_pump_cooldown_active and _valve_refill_active != "heating":
+        if (
+            not _heating_pump_cooldown_active
+            and _valve_refill_active != "heating"
+            and not _valve_open_refill_active
+        ):
             heatingPump(False)
-        if _valve_refill_active != "cooling":
+        if _valve_refill_active != "cooling" and not _valve_open_refill_active:
             coolingPump(False)
         print(
             f"[CONTROL] 90%-closed {VALVE_90_PUMP_RUN_DURATION}s top-up pump run complete - "
@@ -531,21 +548,28 @@ def _on_valve_90_pump_stop():
             _ensure_valve_90_pump_cycle()
 
 
-def _on_valve_90_pump_start():
+def _start_valve_90_pump_run(run_duration: float = None, reason: str = None):
     """
-    Called when both valves have remained at 90% closed for VALVE_90_PUMP_INTERVAL (8 minutes = 480s):
-    Enables BOTH heating and cooling pumps for VALVE_90_PUMP_RUN_DURATION (1.5 minutes = 90s), then turns them OFF.
+    Immediately enable BOTH heating and cooling pumps for VALVE_90_PUMP_RUN_DURATION (1m 30s = 90s)
+    while both valves are at 90% closed. When finished, `_on_valve_90_pump_stop` turns both pumps
+    OFF and starts the `VALVE_90_PUMP_INTERVAL` wait timer if valves are still at 90%.
     """
     global _valve_90_wait_timer, _valve_90_wait_deadline
     global _valve_90_pump_stop_timer, _valve_90_pump_stop_deadline, _valve_90_pump_active
     with _pump_lock:
         if maintenanceModeActive:
             return
-        _valve_90_wait_timer = None
+        if _valve_90_wait_timer is not None:
+            try:
+                _valve_90_wait_timer.cancel()
+            except Exception:
+                pass
+            _valve_90_wait_timer = None
         _valve_90_wait_deadline = None
         if not (_active_temp_control_mode == "stable" and heatingValvePosition == 90 and coolingValvePosition == 90):
             return
 
+        run_secs = VALVE_90_PUMP_RUN_DURATION if run_duration is None else max(0.0, float(run_duration))
         _valve_90_pump_active = True
         heatingPump(True)
         coolingPump(True)
@@ -555,19 +579,30 @@ def _on_valve_90_pump_start():
                 _valve_90_pump_stop_timer.cancel()
             except Exception:
                 pass
-        _valve_90_pump_stop_deadline = time.monotonic() + VALVE_90_PUMP_RUN_DURATION
-        _valve_90_pump_stop_timer = threading.Timer(VALVE_90_PUMP_RUN_DURATION, _on_valve_90_pump_stop)
+        _valve_90_pump_stop_deadline = time.monotonic() + run_secs
+        _valve_90_pump_stop_timer = threading.Timer(run_secs, _on_valve_90_pump_stop)
         _valve_90_pump_stop_timer.daemon = True
         _valve_90_pump_stop_timer.start()
-        print(
-            f"[CONTROL] Valves at 90% closed for {VALVE_90_PUMP_INTERVAL}s (8m) - "
-            f"enabling heating & cooling pumps for {VALVE_90_PUMP_RUN_DURATION}s (1.5m)"
-        )
+        if reason:
+            print(f"[CONTROL] {reason} - enabling heating & cooling pumps for {run_secs}s (1m 30s)")
+        else:
+            print(
+                f"[CONTROL] Valves at 90% closed for {VALVE_90_PUMP_INTERVAL}s - "
+                f"enabling heating & cooling pumps for {run_secs}s (1m 30s)"
+            )
+
+
+def _on_valve_90_pump_start():
+    """
+    Called when both valves have remained at 90% closed for VALVE_90_PUMP_INTERVAL:
+    Enables BOTH heating and cooling pumps for VALVE_90_PUMP_RUN_DURATION (1.5 minutes = 90s), then turns them OFF.
+    """
+    _start_valve_90_pump_run()
 
 
 def _ensure_valve_90_pump_cycle(wait_duration: float = None):
     """
-    Ensure the 8-minute wait timer for 90%-closed pump top-up is running.
+    Ensure the wait timer for 90%-closed pump top-up is running.
     Does not reset an already running wait timer or active 1.5-minute top-up run.
     """
     global _valve_90_wait_timer, _valve_90_wait_deadline
@@ -585,9 +620,9 @@ def _ensure_valve_90_pump_cycle(wait_duration: float = None):
         )
 
 
-def _cancel_valve_open_timer():
-    """Cancel only the active 50-second valve-open timer without stopping an in-progress refill."""
-    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline
+def _cancel_valve_open_timer(stop_pumps: bool = True):
+    """Cancel only the active 50-second valve-open timer without stopping an in-progress closed-valve refill."""
+    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline, _valve_open_refill_active
     with _pump_lock:
         if _valve_open_timer is not None:
             try:
@@ -597,16 +632,33 @@ def _cancel_valve_open_timer():
             _valve_open_timer = None
         _valve_open_cycle_target = None
         _valve_open_deadline = None
+        was_open_refilling = _valve_open_refill_active
+        _valve_open_refill_active = False
+        if was_open_refilling and stop_pumps:
+            if (
+                not _heating_pump_cooldown_active
+                and _valve_refill_active != "heating"
+                and not _valve_90_pump_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
+                heatingPump(False)
+            if (
+                _valve_refill_active != "cooling"
+                and not _valve_90_pump_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
+                coolingPump(False)
 
 
 def _stop_valve_cycle(mode: str = None, stop_refill: bool = True):
     """
-    Stop the 50s valve-open timer and (optionally) the 2m 15s refill pump cycle
+    Stop the 50s valve-open timer and (optionally) the closed-valve refill pump cycle
     for `mode` ('heating', 'cooling', or None for both).
     """
-    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline
+    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline, _valve_open_refill_active
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     with _pump_lock:
+        was_open_refilling = False
         if mode is None or _valve_open_cycle_target == mode:
             if _valve_open_timer is not None:
                 try:
@@ -616,6 +668,8 @@ def _stop_valve_cycle(mode: str = None, stop_refill: bool = True):
                 _valve_open_timer = None
             _valve_open_cycle_target = None
             _valve_open_deadline = None
+            was_open_refilling = _valve_open_refill_active
+            _valve_open_refill_active = False
 
         if stop_refill and (mode is None or _valve_refill_active == mode):
             was_refilling = _valve_refill_active
@@ -627,9 +681,24 @@ def _stop_valve_cycle(mode: str = None, stop_refill: bool = True):
                 _valve_refill_timer = None
             _valve_refill_active = None
             _valve_refill_deadline = None
-            if was_refilling == "heating" and not _heating_pump_cooldown_active:
+            if was_refilling == "heating" and not _heating_pump_cooldown_active and not _valve_90_pump_active:
                 heatingPump(False)
-            elif was_refilling == "cooling":
+            elif was_refilling == "cooling" and not _valve_90_pump_active:
+                coolingPump(False)
+
+        if was_open_refilling:
+            if (
+                not _heating_pump_cooldown_active
+                and _valve_refill_active != "heating"
+                and not _valve_90_pump_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
+                heatingPump(False)
+            if (
+                _valve_refill_active != "cooling"
+                and not _valve_90_pump_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
                 coolingPump(False)
 
 
@@ -683,10 +752,11 @@ def _on_valve_open_timeout(mode: str):
     """
     Called when a heating/cooling valve has remained fully open for VALVE_OPEN_MAX_DURATION (50s)
     without the main tank temperature reaching its setpoint:
-    Closes the valve fully, turns ON the corresponding tank pump for PUMP_REFILL_DURATION (2m 15s = 135s),
+    Closes the valve fully, turns ON the corresponding tank pump for PUMP_REFILL_DURATION,
+    turns OFF the inactive tank's pump if both pumps were refilling during the 50s open window,
     then turns the pump OFF and reopens the valve to repeat until setpoint is met.
     """
-    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline
+    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline, _valve_open_refill_active
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     with _pump_lock:
         if maintenanceModeActive:
@@ -696,12 +766,16 @@ def _on_valve_open_timeout(mode: str):
         _valve_open_timer = None
         _valve_open_cycle_target = None
         _valve_open_deadline = None
+        was_open_refilling = _valve_open_refill_active
+        _valve_open_refill_active = False
 
         if mode == "heating":
             print(
                 f"[CONTROL] Heating valve open for {VALVE_OPEN_MAX_DURATION}s without meeting setpoint - "
                 f"closing heating valve and running heating pump for {PUMP_REFILL_DURATION}s"
             )
+            if was_open_refilling:
+                coolingPump(False)
             setHeatingValvePosition(0)
             _valve_refill_active = "heating"
             heatingPump(True)
@@ -710,6 +784,8 @@ def _on_valve_open_timeout(mode: str):
                 f"[CONTROL] Cooling valve open for {VALVE_OPEN_MAX_DURATION}s without meeting setpoint - "
                 f"closing cooling valve and running cooling pump for {PUMP_REFILL_DURATION}s"
             )
+            if was_open_refilling and not _heating_pump_cooldown_active:
+                heatingPump(False)
             setCoolingValvePosition(0)
             _valve_refill_active = "cooling"
             coolingPump(True)
@@ -725,12 +801,14 @@ def _on_valve_open_timeout(mode: str):
         _valve_refill_timer.start()
 
 
-def _ensure_valve_open_cycle(mode: str, duration: float = None):
+def _ensure_valve_open_cycle(mode: str, duration: float = None, run_pumps_during_open: bool = False):
     """
     Ensure the 50-second valve-open timer is running for `mode` ('heating' or 'cooling').
     Does not reset an already running timer for the same mode.
+    When `run_pumps_during_open` is True (e.g. transitioning from 90% closed to 100% open),
+    runs BOTH heating and cooling pumps throughout the 50-second open period until timeout.
     """
-    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline
+    global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline, _valve_open_refill_active
     with _pump_lock:
         if maintenanceModeActive or _valve_refill_active == mode:
             return
@@ -745,13 +823,38 @@ def _ensure_valve_open_cycle(mode: str, duration: float = None):
         wait_secs = VALVE_OPEN_MAX_DURATION if duration is None else max(0.0, float(duration))
         _valve_open_cycle_target = mode
         _valve_open_deadline = time.monotonic() + wait_secs
+        if run_pumps_during_open:
+            _valve_open_refill_active = True
+            heatingPump(True)
+            coolingPump(True)
+        elif _valve_open_refill_active:
+            _valve_open_refill_active = False
+            if (
+                not _heating_pump_cooldown_active
+                and _valve_refill_active != "heating"
+                and not _valve_90_pump_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
+                heatingPump(False)
+            if (
+                _valve_refill_active != "cooling"
+                and not _valve_90_pump_active
+                and startupPhase != STARTUP_PHASE_PRIMING
+            ):
+                coolingPump(False)
         _valve_open_timer = threading.Timer(wait_secs, _on_valve_open_timeout, args=(mode,))
         _valve_open_timer.daemon = True
         _valve_open_timer.start()
-        print(
-            f"[CONTROL] {mode.capitalize()} valve fully opened - will close and refill for "
-            f"{PUMP_REFILL_DURATION}s if setpoint not met within {wait_secs}s"
-        )
+        if run_pumps_during_open:
+            print(
+                f"[CONTROL] {mode.capitalize()} valve opened from 90% closed - running heating & cooling pumps "
+                f"for {wait_secs}s open window before {PUMP_REFILL_DURATION}s refill"
+            )
+        else:
+            print(
+                f"[CONTROL] {mode.capitalize()} valve fully opened - will close and refill for "
+                f"{PUMP_REFILL_DURATION}s if setpoint not met within {wait_secs}s"
+            )
 
 
 def _schedule_heating_pump_after_valve_open():
@@ -1821,7 +1924,7 @@ def applyHeatingTankControl(
         if _heating_pump_cooldown_active:
             with _pump_lock:
                 _heating_pump_cooldown_active = False
-                if _valve_refill_active != "heating" and not _valve_90_pump_active and startupPhase != STARTUP_PHASE_PRIMING:
+                if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active and startupPhase != STARTUP_PHASE_PRIMING:
                     heatingPump(False)
         if _heating_tank_consecutive_low >= consecutive_required or heaterActive:
             if not heaterActive:
@@ -1872,7 +1975,7 @@ def applyHeatingTankControl(
                 if _heating_pump_cooldown_active:
                     with _pump_lock:
                         _heating_pump_cooldown_active = False
-                        if _valve_refill_active != "heating" and not _valve_90_pump_active and startupPhase != STARTUP_PHASE_PRIMING:
+                        if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active and startupPhase != STARTUP_PHASE_PRIMING:
                             heatingPump(False)
                     print(
                         f"[CONTROL] Heating tank setpoint met ({temp_val}C <= {target}C) - deactivating heating tank water pump"
@@ -1882,7 +1985,7 @@ def applyHeatingTankControl(
             if temp_val <= target_rounded:
                 with _pump_lock:
                     _heating_pump_cooldown_active = False
-                    if _valve_refill_active != "heating" and not _valve_90_pump_active and startupPhase != STARTUP_PHASE_PRIMING:
+                    if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active and startupPhase != STARTUP_PHASE_PRIMING:
                         heatingPump(False)
                 print(
                     f"[CONTROL] Heating tank setpoint met ({temp_val}C <= {target}C) - deactivating heating tank water pump"
@@ -1991,22 +2094,24 @@ def applyTemperatureControl(
             or _cooling_disabled_by_mixing
             or _valve_refill_active == "cooling"
         ):
-            _stop_valve_90_pump_cycle()
-            last_temp_system = "cooling"
-            _active_temp_control_mode = "cooling"
-            heatingSystem(False)
-            setHeatingValvePosition(0)
-            _heating_disabled_by_mixing = False
-            _mix_consecutive_heat_disable = 0
-            _mix_consecutive_heat_enable = 0
-
             with _pump_lock:
+                was_at_90 = (heatingValvePosition == 90 or coolingValvePosition == 90)
+                run_open_refill = was_at_90 and _valve_refill_active != "cooling"
+                _stop_valve_90_pump_cycle(stop_pumps=not run_open_refill)
+                last_temp_system = "cooling"
+                _active_temp_control_mode = "cooling"
+                heatingSystem(False)
+                setHeatingValvePosition(0)
+                _heating_disabled_by_mixing = False
+                _mix_consecutive_heat_disable = 0
+                _mix_consecutive_heat_enable = 0
+
                 if _valve_refill_active == "cooling":
-                    # Cooling tank is currently refilling for 2m 15s -> keep cooling valve closed until refill finishes
+                    # Cooling tank is currently refilling -> keep cooling valve closed until refill finishes
                     setCoolingValvePosition(0)
                 else:
                     setCoolingValvePosition(100)
-                    _ensure_valve_open_cycle("cooling")
+                    _ensure_valve_open_cycle("cooling", run_pumps_during_open=run_open_refill)
             mainValve(True)
 
             mix_cool_limit = round(setpoint - mixing_temp_limit, 4)
@@ -2066,22 +2171,24 @@ def applyTemperatureControl(
             or _heating_disabled_by_mixing
             or _valve_refill_active == "heating"
         ):
-            _stop_valve_90_pump_cycle()
-            last_temp_system = "heating"
-            _active_temp_control_mode = "heating"
-            coolingSystem(False)
-            setCoolingValvePosition(0)
-            _cooling_disabled_by_mixing = False
-            _mix_consecutive_cool_disable = 0
-            _mix_consecutive_cool_enable = 0
-
             with _pump_lock:
+                was_at_90 = (heatingValvePosition == 90 or coolingValvePosition == 90)
+                run_open_refill = was_at_90 and _valve_refill_active != "heating"
+                _stop_valve_90_pump_cycle(stop_pumps=not run_open_refill)
+                last_temp_system = "heating"
+                _active_temp_control_mode = "heating"
+                coolingSystem(False)
+                setCoolingValvePosition(0)
+                _cooling_disabled_by_mixing = False
+                _mix_consecutive_cool_disable = 0
+                _mix_consecutive_cool_enable = 0
+
                 if _valve_refill_active == "heating":
-                    # Heating tank is currently refilling for 2m 15s -> keep heating valve closed until refill finishes
+                    # Heating tank is currently refilling -> keep heating valve closed until refill finishes
                     setHeatingValvePosition(0)
                 else:
                     setHeatingValvePosition(100)
-                    _ensure_valve_open_cycle("heating")
+                    _ensure_valve_open_cycle("heating", run_pumps_during_open=run_open_refill)
             mainValve(True)
 
             mix_heat_limit = round(setpoint + mixing_temp_limit, 4)
@@ -2132,7 +2239,6 @@ def applyTemperatureControl(
         _mix_consecutive_cool_disable = 0
         _mix_consecutive_cool_enable = 0
         _active_temp_control_mode = "stable"
-        _cancel_valve_open_timer()
         print(f"[CONTROL] Main Tank temp STABLE ({temperature}C within +-{tolerance}C of setpoint {setpoint}C)")
         coolingSystem(False)
         heatingSystem(False)
@@ -2140,12 +2246,20 @@ def applyTemperatureControl(
 
         with _pump_lock:
             if _valve_refill_active is None:
+                was_fully_open = (heatingValvePosition == 100 or coolingValvePosition == 100)
+                _cancel_valve_open_timer(stop_pumps=not was_fully_open)
                 # Simultaneously set both heating and cooling valves to 90% closed for constant small water flow
                 setHeatingValvePosition(90)
                 setCoolingValvePosition(90)
-                _ensure_valve_90_pump_cycle()
+                if was_fully_open:
+                    _start_valve_90_pump_run(
+                        reason="Valves moved from fully open (100%) to 90% closed"
+                    )
+                else:
+                    _ensure_valve_90_pump_cycle()
                 print("[CONTROL] Circulation: Main tank stable -> both heating and cooling valves set to 90% closed")
             else:
+                _cancel_valve_open_timer()
                 print(
                     f"[CONTROL] Main tank stable while {_valve_refill_active} tank refill is in progress - "
                     "will move both valves to 90% closed when refill finishes"
@@ -3020,6 +3134,7 @@ def enter_maintenance_mode() -> dict:
             else None
         )
         paused_valve_open_target = _valve_open_cycle_target
+        paused_valve_open_refill_active = bool(_valve_open_refill_active)
         paused_valve_open_remaining = (
             max(0.0, _valve_open_deadline - now)
             if (_valve_open_cycle_target is not None and _valve_open_deadline is not None)
@@ -3081,6 +3196,7 @@ def enter_maintenance_mode() -> dict:
             "_heating_pump_cooldown_active": bool(_heating_pump_cooldown_active),
             "paused_priming_remaining": paused_priming_remaining,
             "paused_valve_open_target": paused_valve_open_target,
+            "paused_valve_open_refill_active": paused_valve_open_refill_active,
             "paused_valve_open_remaining": paused_valve_open_remaining,
             "paused_valve_refill_target": paused_valve_refill_target,
             "paused_valve_refill_remaining": paused_valve_refill_remaining,
@@ -3178,6 +3294,7 @@ def exit_maintenance_mode() -> dict:
 
         paused_priming = snapshot.get("paused_priming_remaining")
         paused_open_target = snapshot.get("paused_valve_open_target")
+        paused_open_refill = snapshot.get("paused_valve_open_refill_active", False)
         paused_open_rem = snapshot.get("paused_valve_open_remaining")
         paused_refill_target = snapshot.get("paused_valve_refill_target")
         paused_refill_rem = snapshot.get("paused_valve_refill_remaining")
@@ -3214,7 +3331,11 @@ def exit_maintenance_mode() -> dict:
                 _valve_refill_timer.daemon = True
                 _valve_refill_timer.start()
             elif paused_open_target is not None and paused_open_rem is not None:
-                _ensure_valve_open_cycle(paused_open_target, duration=max(0.01, float(paused_open_rem)))
+                _ensure_valve_open_cycle(
+                    paused_open_target,
+                    duration=max(0.01, float(paused_open_rem)),
+                    run_pumps_during_open=bool(paused_open_refill),
+                )
             elif paused_90_pump_stop_rem is not None:
                 rem = max(0.01, float(paused_90_pump_stop_rem))
                 _valve_90_pump_active = True

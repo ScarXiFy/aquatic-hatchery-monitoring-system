@@ -740,31 +740,242 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.VALVE_OPEN_MAX_DURATION = orig_open
             piUtils.PUMP_REFILL_DURATION = orig_refill
 
-    def test_stabilizing_before_50s_cancels_refill_and_moves_both_valves_to_90_closed(self):
-        """If main tank reaches setpoint before 50s elapse, refill pump does NOT run and both valves move to 90% closed."""
+    def test_stabilizing_before_50s_moves_to_90_starts_immediate_90s_refill_then_interval(self):
+        """
+        If main tank reaches setpoint before 50s elapse (transitioning 100% -> 90%):
+        - Cancels the 50s open timer and moves both valves to 90% closed.
+        - Immediately starts a 1m 30s (VALVE_90_PUMP_RUN_DURATION = 90s) refill on BOTH tanks.
+        - After 1m 30s, if valves are still at 90%, turns both pumps OFF and starts VALVE_90_PUMP_INTERVAL.
+        - After VALVE_90_PUMP_INTERVAL elapses, turns both pumps ON again for 1m 30s.
+        """
+        self.assertEqual(piUtils.VALVE_90_PUMP_RUN_DURATION, 90.0)
         orig_open = piUtils.VALVE_OPEN_MAX_DURATION
         orig_refill = piUtils.PUMP_REFILL_DURATION
-        piUtils.VALVE_OPEN_MAX_DURATION = 0.15
+        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
+        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
+        piUtils.VALVE_OPEN_MAX_DURATION = 0.25
         piUtils.PUMP_REFILL_DURATION = 0.10
+        piUtils.VALVE_90_PUMP_INTERVAL = 0.10
+        piUtils.VALVE_90_PUMP_RUN_DURATION = 0.08
         try:
             for _ in range(3):
                 piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertIsNotNone(piUtils._valve_open_timer)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
 
-            # Stabilize before timeout
+            # Stabilize before 50s timeout -> 100% -> 90% immediately starts 1m 30s refill on both pumps
             piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
             self.assertIsNone(piUtils._valve_open_timer)
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(piUtils.heatingValvePosition, 90)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils._valve_90_pump_active)
+            self.assertIsNone(piUtils._valve_90_wait_timer)
 
-            # Wait past original 50s timeout -> cooling pump must NEVER activate
-            time.sleep(0.22)
-            self.assertFalse(piUtils.coolingPumpActive)
+            # Subsequent stable tick during 1:30 refill must keep pumps running without resetting timer
+            time.sleep(0.03)
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+
+            # After 1:30 refill completes -> both pumps turn OFF and VALVE_90_PUMP_INTERVAL wait timer starts
+            self.assertTrue(
+                self.wait_for(lambda: not piUtils.heatingPumpActive and not piUtils.coolingPumpActive, timeout=0.3)
+            )
+            self.assertFalse(piUtils._valve_90_pump_active)
+            self.assertIsNotNone(piUtils._valve_90_wait_timer)
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(piUtils.heatingValvePosition, 90)
+
+            # After VALVE_90_PUMP_INTERVAL elapses -> top-up pumps turn ON again
+            self.assertTrue(
+                self.wait_for(lambda: piUtils.heatingPumpActive and piUtils.coolingPumpActive, timeout=0.3)
+            )
         finally:
+            piUtils.cancel_pump_timers()
+            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
+            piUtils.PUMP_REFILL_DURATION = orig_refill
+            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
+            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
+
+    def test_moving_from_90_to_fully_open_refills_both_pumps_during_50s_then_continues_normal_cycle(self):
+        """
+        When valves move from 90% closed to fully open (100%):
+        - Both heating and cooling pumps turn ON immediately during the 50s open window.
+        - At the 50s timeout, the active valve closes (0%), the inactive tank's pump turns OFF,
+          and the active tank runs its normal closed-valve refill (PUMP_REFILL_DURATION).
+        - After the closed-valve refill completes, the active pump turns OFF, the active valve reopens (100%),
+          and the next 50s open window runs normally (pumps OFF during open, then normal refill).
+        """
+        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
+        orig_refill = piUtils.PUMP_REFILL_DURATION
+        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
+        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
+        piUtils.VALVE_OPEN_MAX_DURATION = 0.08
+        piUtils.PUMP_REFILL_DURATION = 0.08
+        piUtils.VALVE_90_PUMP_INTERVAL = 10.0
+        piUtils.VALVE_90_PUMP_RUN_DURATION = 10.0
+        try:
+            # Start at 90% closed (from 0% -> 90%, waiting on VALVE_90_PUMP_INTERVAL, pumps OFF)
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+            self.assertEqual(piUtils.heatingValvePosition, 90)
+            self.assertEqual(piUtils.coolingValvePosition, 90)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+
+            # Trigger cooling from 90% -> cooling valve 100%, heating valve 0%, BOTH pumps ON immediately for 50s
+            for _ in range(3):
+                piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils._valve_open_refill_active)
+
+            # Another cooling tick during the 50s open window keeps both pumps ON
+            piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+
+            # After 50s timeout -> cooling valve closes (0%), heating pump turns OFF, cooling pump stays ON for normal refill
+            self.assertTrue(self.wait_for(lambda: piUtils._valve_refill_active == "cooling", timeout=0.3))
+            self.assertEqual(piUtils.coolingValvePosition, 0)
+            self.assertFalse(piUtils._valve_open_refill_active)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+
+            # After normal refill finishes -> cooling pump turns OFF, cooling valve reopens (100%),
+            # and subsequent 50s open window runs normally with BOTH pumps OFF!
+            self.assertTrue(self.wait_for(lambda: not piUtils.coolingPumpActive, timeout=0.3))
+            self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+            self.assertFalse(piUtils._valve_open_refill_active)
+            self.assertIsNotNone(piUtils._valve_open_timer)
+
+            # Next 50s timeout closes cooling valve and runs cooling pump only (normal cycle)
+            self.assertTrue(self.wait_for(lambda: piUtils.coolingPumpActive, timeout=0.3))
+            self.assertEqual(piUtils.coolingValvePosition, 0)
+            self.assertFalse(piUtils.heatingPumpActive)
+        finally:
+            piUtils.cancel_pump_timers()
+            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
+            piUtils.PUMP_REFILL_DURATION = orig_refill
+            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
+            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
+
+    def test_moving_from_90_during_90s_refill_to_heating_open_and_back_to_90(self):
+        """
+        Verify full round-trip:
+        1. Heating valve opens (0% -> 100%, pumps OFF).
+        2. Stabilizes mid-50s (100% -> 90%): immediately starts 1:30 refill (both pumps ON).
+        3. While 1:30 refill is still active, heating triggers again (90% -> 100%):
+           cancels 1:30 timer, keeps both pumps ON for the 50s open window.
+        4. At 50s timeout, heating valve closes (0%), cooling pump turns OFF, heating pump runs normal refill.
+        Also verify: if stabilizing again mid-50s (100% -> 90%), it restarts the 1:30 refill seamlessly.
+        """
+        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
+        orig_refill = piUtils.PUMP_REFILL_DURATION
+        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
+        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
+        piUtils.VALVE_OPEN_MAX_DURATION = 0.08
+        piUtils.PUMP_REFILL_DURATION = 0.08
+        piUtils.VALVE_90_PUMP_INTERVAL = 0.12
+        piUtils.VALVE_90_PUMP_RUN_DURATION = 0.25
+        try:
+            # 1. Open heating valve from 0% -> 100% (pumps stay OFF)
+            for _ in range(3):
+                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
+            self.assertEqual(piUtils.heatingValvePosition, 100)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+
+            # 2. Stabilize before 50s -> 100% -> 90%, immediate 1:30 refill starts
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+            self.assertEqual(piUtils.heatingValvePosition, 90)
+            self.assertEqual(piUtils.coolingValvePosition, 90)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils._valve_90_pump_active)
+
+            # 3. While 1:30 refill is active, trigger heating again (90% -> 100%)
+            for _ in range(3):
+                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
+            self.assertEqual(piUtils.heatingValvePosition, 100)
+            self.assertEqual(piUtils.coolingValvePosition, 0)
+            self.assertFalse(piUtils._valve_90_pump_active)
+            self.assertTrue(piUtils._valve_open_refill_active)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+
+            # 4. At 50s timeout -> heating valve closes (0%), cooling pump OFF, heating pump runs normal refill
+            self.assertTrue(self.wait_for(lambda: piUtils._valve_refill_active == "heating", timeout=0.3))
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertFalse(piUtils._valve_open_refill_active)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+
+            # Wait for refill to finish (heating valve reopens 100%, pumps OFF)
+            self.assertTrue(self.wait_for(lambda: not piUtils.heatingPumpActive, timeout=0.3))
+            self.assertEqual(piUtils.heatingValvePosition, 100)
+
+            # Stabilize -> 90% -> trigger heating -> stabilize again mid-50s -> 1:30 refill runs then turns OFF
+            piUtils.VALVE_90_PUMP_RUN_DURATION = 0.08
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
+            for _ in range(3):
+                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
+            self.assertTrue(piUtils._valve_open_refill_active)
+            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+            self.assertFalse(piUtils._valve_open_refill_active)
+            self.assertTrue(piUtils._valve_90_pump_active)
+            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
+            self.assertTrue(
+                self.wait_for(lambda: not piUtils.heatingPumpActive and not piUtils.coolingPumpActive, timeout=0.3)
+            )
+            self.assertIsNotNone(piUtils._valve_90_wait_timer)
+        finally:
+            piUtils.cancel_pump_timers()
+            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
+            piUtils.PUMP_REFILL_DURATION = orig_refill
+            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
+            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
+
+    def test_maintenance_mode_preserves_50s_open_refill_from_90_percent(self):
+        """Entering and exiting maintenance mode during a 90% -> 100% 50s open-window refill resumes it cleanly."""
+        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
+        orig_refill = piUtils.PUMP_REFILL_DURATION
+        piUtils.VALVE_OPEN_MAX_DURATION = 0.12
+        piUtils.PUMP_REFILL_DURATION = 0.08
+        try:
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+            for _ in range(3):
+                piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
+            self.assertTrue(piUtils._valve_open_refill_active)
+            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
+
+            piUtils.enter_maintenance_mode()
+            self.assertFalse(piUtils._valve_open_refill_active)
+            piUtils.set_maintenance_component("heating_pump", False)
+            piUtils.set_maintenance_component("cooling_pump", False)
+
+            piUtils.exit_maintenance_mode()
+            self.assertTrue(piUtils._valve_open_refill_active)
+            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
+
+            # Remaining 50s open timer finishes -> closes cooling valve, turns heating pump OFF, keeps cooling pump ON
+            self.assertTrue(self.wait_for(lambda: piUtils._valve_refill_active == "cooling", timeout=0.4))
+            self.assertEqual(piUtils.coolingValvePosition, 0)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+        finally:
+            if piUtils.is_maintenance_mode():
+                piUtils.exit_maintenance_mode()
             piUtils.cancel_pump_timers()
             piUtils.VALVE_OPEN_MAX_DURATION = orig_open
             piUtils.PUMP_REFILL_DURATION = orig_refill
@@ -882,12 +1093,13 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
     def test_valves_at_90_percent_for_8_minutes_enable_pumps_for_1_5_minutes_then_turn_off(self):
         """
-        Verify default timing constants (8m = 480s wait, 1.5m = 90s run) and behavior:
+        Verify default timing constants (380s wait, 1.5m = 90s run) and behavior:
         - When both valves remain at 90% closed for VALVE_90_PUMP_INTERVAL, BOTH heating and
           cooling pumps turn ON for VALVE_90_PUMP_RUN_DURATION, then turn OFF, and repeat.
-        - Leaving 90% closed (e.g. triggering cooling) cancels the cycle and stops the pumps.
+        - Leaving 90% closed (e.g. triggering cooling) cancels the 90% cycle and transitions into
+          the 50s open-window refill with both pumps ON.
         """
-        self.assertEqual(piUtils.VALVE_90_PUMP_INTERVAL, 480.0)
+        self.assertEqual(piUtils.VALVE_90_PUMP_INTERVAL, 380.0)
         self.assertEqual(piUtils.VALVE_90_PUMP_RUN_DURATION, 90.0)
 
         orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
@@ -925,13 +1137,14 @@ class TestStartupAndValveCycles(unittest.TestCase):
                 self.wait_for(lambda: piUtils.heatingPumpActive and piUtils.coolingPumpActive, timeout=0.3)
             )
 
-            # Triggering cooling cancels the 90%-closed top-up cycle and stops both pumps immediately
+            # Triggering cooling from 90% cancels the 90%-closed top-up cycle and transitions into the 50s open-window refill
             for _ in range(3):
                 piUtils.applyTemperatureControl(28.5, 26.0, tolerance=0.5, secondary_temp=28.0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils.heatingPumpActive)
+            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils._valve_open_refill_active)
             self.assertFalse(piUtils._valve_90_pump_active)
             self.assertIsNone(piUtils._valve_90_wait_timer)
         finally:
