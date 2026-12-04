@@ -1,4 +1,5 @@
 import atexit
+import math
 import random
 import time
 import logging
@@ -10,7 +11,7 @@ STARTUP_PUMP_DURATION = 100.0        # Seconds (2m 15s) cooling & heating pumps 
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
 PUMP_REFILL_DURATION = 75.0          # Seconds (1m 30s) refill pump runs after 50s valve open
 VALVE_90_PUMP_INTERVAL = 200.0       # Seconds (2.5m) valves stay at 90% closed before topping up tanks
-VALVE_90_PUMP_RUN_DURATION = 150.0    # Seconds (2.5m) heating & cooling pumps run during 90%-closed top-up
+VALVE_90_PUMP_RUN_DURATION = 140.0    # Seconds (2.5m) heating & cooling pumps run during 90%-closed top-up
 HEATING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
 HEATING_PUMP_RUN_DURATION = PUMP_REFILL_DURATION
 COOLING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
@@ -219,7 +220,7 @@ _cooling_pump_stop_timer = None
 doSolenoidValveOpen = False
 doBleedValvePercent = 0  # 0-100 %
 bleedValveDriverEnabled = False
-_dosvcounter = DO_SOLENOID_VALVE_COUNT
+_dosvcounter = 0
 motorInit: bool = False
 aeratorFanActive = True if _dosvcounter > 0 else False
 aeratorCoolerFanActive = aeratorFanActive
@@ -379,8 +380,12 @@ def _emit_thermal_status_update():
 
 def _setDummyHeaterRelay(active: bool):
     global heaterActive
+    desired = bool(active)
+    if desired and _heating_tank_sensor_na_lockout:
+        print("[SAFETY] Heater enable BLOCKED - heating tank sensor N/A lockout active")
+        desired = False
     prev = heaterActive
-    heaterActive = bool(active)
+    heaterActive = desired
     print(f"[DUMMY] heater relay -> {'ON' if heaterActive else 'OFF'}")
     if heaterActive != prev:
         _emit_thermal_status_update()
@@ -525,7 +530,7 @@ def _on_valve_90_pump_stop():
     """
     global _valve_90_pump_stop_timer, _valve_90_pump_stop_deadline, _valve_90_pump_active
     with _pump_lock:
-        if maintenanceModeActive or not _valve_90_pump_active:
+        if maintenanceModeActive or _main_temp_sensor_na_lockout or not _valve_90_pump_active:
             return
         _valve_90_pump_stop_timer = None
         _valve_90_pump_stop_deadline = None
@@ -557,7 +562,7 @@ def _start_valve_90_pump_run(run_duration: float = None, reason: str = None):
     global _valve_90_wait_timer, _valve_90_wait_deadline
     global _valve_90_pump_stop_timer, _valve_90_pump_stop_deadline, _valve_90_pump_active
     with _pump_lock:
-        if maintenanceModeActive:
+        if maintenanceModeActive or _main_temp_sensor_na_lockout:
             return
         if _valve_90_wait_timer is not None:
             try:
@@ -607,7 +612,7 @@ def _ensure_valve_90_pump_cycle(wait_duration: float = None):
     """
     global _valve_90_wait_timer, _valve_90_wait_deadline
     with _pump_lock:
-        if maintenanceModeActive or _valve_90_pump_active or _valve_90_wait_timer is not None:
+        if maintenanceModeActive or _main_temp_sensor_na_lockout or _valve_90_pump_active or _valve_90_wait_timer is not None:
             return
         wait_secs = VALVE_90_PUMP_INTERVAL if wait_duration is None else max(0.0, float(wait_duration))
         _valve_90_wait_deadline = time.monotonic() + wait_secs
@@ -711,7 +716,7 @@ def _on_valve_refill_complete(mode: str):
     """
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     with _pump_lock:
-        if maintenanceModeActive or _valve_refill_active != mode:
+        if maintenanceModeActive or _main_temp_sensor_na_lockout or _valve_refill_active != mode:
             return
         _valve_refill_timer = None
         _valve_refill_active = None
@@ -759,7 +764,7 @@ def _on_valve_open_timeout(mode: str):
     global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline, _valve_open_refill_active
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     with _pump_lock:
-        if maintenanceModeActive:
+        if maintenanceModeActive or _main_temp_sensor_na_lockout:
             return
         if _valve_open_cycle_target != mode or _active_temp_control_mode != mode:
             return
@@ -810,7 +815,7 @@ def _ensure_valve_open_cycle(mode: str, duration: float = None, run_pumps_during
     """
     global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline, _valve_open_refill_active
     with _pump_lock:
-        if maintenanceModeActive or _valve_refill_active == mode:
+        if maintenanceModeActive or _main_temp_sensor_na_lockout or _valve_refill_active == mode:
             return
         if _valve_open_cycle_target == mode and _valve_open_timer is not None:
             return
@@ -878,8 +883,12 @@ setMixer = setRpiMixer
 
 def _setRpiHeaterRelay(active: bool):
     global heaterActive
+    desired = bool(active)
+    if desired and _heating_tank_sensor_na_lockout:
+        print("[SAFETY][RPI] Heater enable BLOCKED - heating tank sensor N/A lockout active")
+        desired = False
     prev = heaterActive
-    heaterActive = bool(active)
+    heaterActive = desired
     print(f"[RPI] heater relay -> {'ON' if heaterActive else 'OFF'}")
     if isRpiPresent and GPIO is not None:
         GPIO.output(heatingSystemPin, GPIO.HIGH if heaterActive else GPIO.LOW)
@@ -1761,6 +1770,98 @@ _heating_tank_consecutive_at_or_above = 0
 _heating_tank_consecutive_optimal = 0
 _heating_tank_consecutive_high = 0
 
+# Consecutive N/A (sensor undetected / invalid 85.0C) safety lockout state
+_heating_tank_consecutive_na = 0
+_heating_tank_sensor_na_lockout = False
+_main_temp_consecutive_na = 0
+_main_temp_sensor_na_lockout = False
+
+
+def _is_invalid_temp_reading(value) -> bool:
+    """Return True if a temperature reading is missing/N/A, non-numeric, non-finite, or DS18B20 power-on reset (85.0C)."""
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        cleaned = value.strip().upper()
+        if cleaned in ("", "N/A", "NA", "NONE", "NAN"):
+            return True
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return True
+    if not math.isfinite(numeric):
+        return True
+    if abs(numeric - 85.0) < 0.01:
+        return True
+    return False
+
+
+def is_heating_tank_sensor_locked_out() -> bool:
+    """Return True while the heater is locked out due to 3+ consecutive N/A heating tank sensor readings."""
+    return bool(_heating_tank_sensor_na_lockout)
+
+
+def is_main_temp_sensor_locked_out() -> bool:
+    """Return True while heating/cooling valves are closed due to 3+ consecutive N/A main tank sensor readings."""
+    return bool(_main_temp_sensor_na_lockout)
+
+
+def _track_heating_tank_sensor_na(heating_tank_temp, consecutive_required: int = TEMP_CONSECUTIVE_REQUIRED) -> bool:
+    """
+    Track consecutive N/A readings for the heating tank sensor.
+    Returns True if `heating_tank_temp` is invalid/N/A (and updates lockout state), False if valid.
+    """
+    global _heating_tank_consecutive_na, _heating_tank_sensor_na_lockout
+    if _is_invalid_temp_reading(heating_tank_temp):
+        _heating_tank_consecutive_na += 1
+        if _heating_tank_consecutive_na >= consecutive_required:
+            if not _heating_tank_sensor_na_lockout:
+                print(
+                    f"[CONTROL][SAFETY] Heating tank sensor N/A for {_heating_tank_consecutive_na} consecutive readings - "
+                    "locking out heater until sensor is detected again"
+                )
+            _heating_tank_sensor_na_lockout = True
+        else:
+            print(
+                f"[CONTROL][SAFETY] Heating tank sensor N/A "
+                f"[reading {_heating_tank_consecutive_na}/{consecutive_required}] - keeping heater OFF"
+            )
+        return True
+    if _heating_tank_sensor_na_lockout:
+        print(f"[CONTROL] Heating tank sensor detected again ({float(heating_tank_temp):.2f}C) - clearing heater N/A lockout")
+    _heating_tank_consecutive_na = 0
+    _heating_tank_sensor_na_lockout = False
+    return False
+
+
+def _track_main_temp_sensor_na(temperature, consecutive_required: int = TEMP_CONSECUTIVE_REQUIRED) -> bool:
+    """
+    Track consecutive N/A readings for the main tank sensor without falling back to simulated values.
+    Returns True if `temperature` is invalid/N/A (and updates lockout state), False if valid.
+    """
+    global _main_temp_consecutive_na, _main_temp_sensor_na_lockout
+    if _is_invalid_temp_reading(temperature):
+        _main_temp_consecutive_na += 1
+        if _main_temp_consecutive_na >= consecutive_required:
+            if not _main_temp_sensor_na_lockout:
+                print(
+                    f"[CONTROL][SAFETY] Main tank sensor N/A for {_main_temp_consecutive_na} consecutive readings - "
+                    "closing heating and cooling valves (0%) with no simulated fallback"
+                )
+            _main_temp_sensor_na_lockout = True
+        else:
+            print(
+                f"[CONTROL] Main tank temperature sensor N/A "
+                f"[reading {_main_temp_consecutive_na}/{consecutive_required}] - "
+                f"waiting for {consecutive_required} consecutive N/A readings before closing heating/cooling valves"
+            )
+        return True
+    if _main_temp_sensor_na_lockout:
+        print(f"[CONTROL] Main tank sensor detected again ({float(temperature):.2f}C) - clearing valve N/A lockout")
+    _main_temp_consecutive_na = 0
+    _main_temp_sensor_na_lockout = False
+    return False
+
 MIXING_TANK_TEMP_LIMIT = 1.0  # Limit (C) above setpoint for heating or below setpoint for cooling
 _heating_disabled_by_mixing = False
 _cooling_disabled_by_mixing = False
@@ -1775,6 +1876,8 @@ def reset_temperature_control_state(preserve_valve_positions: bool = False):
     global _temp_consecutive_high, _temp_consecutive_low
     global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
     global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
+    global _heating_tank_consecutive_na, _heating_tank_sensor_na_lockout
+    global _main_temp_consecutive_na, _main_temp_sensor_na_lockout
     global _heating_disabled_by_mixing, _cooling_disabled_by_mixing
     global _mix_consecutive_heat_disable, _mix_consecutive_heat_enable
     global _mix_consecutive_cool_disable, _mix_consecutive_cool_enable
@@ -1789,6 +1892,10 @@ def reset_temperature_control_state(preserve_valve_positions: bool = False):
     _heating_tank_consecutive_at_or_above = 0
     _heating_tank_consecutive_optimal = 0
     _heating_tank_consecutive_high = 0
+    _heating_tank_consecutive_na = 0
+    _heating_tank_sensor_na_lockout = False
+    _main_temp_consecutive_na = 0
+    _main_temp_sensor_na_lockout = False
     _heating_disabled_by_mixing = False
     _cooling_disabled_by_mixing = False
     _mix_consecutive_heat_disable = 0
@@ -1877,6 +1984,7 @@ def applyHeatingTankControl(
 
     if startupPhase == STARTUP_PHASE_PRIMING:
         # Never activate heater or cooldown pump while initial startup priming pumps are still running
+        _track_heating_tank_sensor_na(heating_tank_temp, consecutive_required=consecutive_required)
         _heating_tank_consecutive_low = 0
         _heating_tank_consecutive_at_or_above = 0
         _heating_tank_consecutive_optimal = 0
@@ -1897,12 +2005,23 @@ def applyHeatingTankControl(
 
     target = float(heatingTankSetpoint)
 
-    if heating_tank_temp is None or abs(float(heating_tank_temp) - 85.0) < 0.01:
-        # Safety: if heating tank sensor cannot be read or returns 85.0C power-on reset, reset counters and keep heater OFF
+    if _track_heating_tank_sensor_na(heating_tank_temp, consecutive_required=consecutive_required):
+        # Safety: if heating tank sensor cannot be read or returns 85.0C power-on reset,
+        # reset counters, keep heater OFF, and lock out heater after 3 consecutive N/A readings.
         _heating_tank_consecutive_low = 0
         _heating_tank_consecutive_at_or_above = 0
         _heating_tank_consecutive_optimal = 0
         _heating_tank_consecutive_high = 0
+        if _heating_tank_sensor_na_lockout and _heating_pump_cooldown_active:
+            with _pump_lock:
+                _heating_pump_cooldown_active = False
+                if (
+                    _valve_refill_active != "heating"
+                    and not _valve_90_pump_active
+                    and not _valve_open_refill_active
+                    and startupPhase != STARTUP_PHASE_PRIMING
+                ):
+                    heatingPump(False)
         _set_heater_relay(False)
         return
 
@@ -2043,6 +2162,7 @@ def applyTemperatureControl(
 
     if startupPhase == STARTUP_PHASE_PRIMING:
         # Never activate cooling/heating systems or open valves while initial startup priming pumps are running
+        _track_main_temp_sensor_na(temperature, consecutive_required=consecutive_required)
         _temp_consecutive_high = 0
         _temp_consecutive_low = 0
         if heaterActive:
@@ -2051,12 +2171,30 @@ def applyTemperatureControl(
             _set_peltiers_relay(False)
         return
 
-    if temperature is None or abs(float(temperature) - 85.0) < 0.01:
+    if _track_main_temp_sensor_na(temperature, consecutive_required=consecutive_required):
         _temp_consecutive_high = 0
         _temp_consecutive_low = 0
-        print("[CONTROL] Main tank temperature sensor not detected or invalid (85.0C) - skipping temperature adjustment")
+        if _main_temp_sensor_na_lockout:
+            with _pump_lock:
+                _active_temp_control_mode = None
+                _stop_valve_cycle(mode=None, stop_refill=True)
+                _stop_valve_90_pump_cycle(stop_pumps=True)
+                heatingSystem(False)
+                coolingSystem(False)
+                _heating_disabled_by_mixing = False
+                _cooling_disabled_by_mixing = False
+                _mix_consecutive_heat_disable = 0
+                _mix_consecutive_heat_enable = 0
+                _mix_consecutive_cool_disable = 0
+                _mix_consecutive_cool_enable = 0
+                setHeatingValvePosition(0)
+                setCoolingValvePosition(0)
         return
 
+    if setpoint is None:
+        return
+
+    temperature = float(temperature)
     high = round(setpoint + tolerance, 4)
     low  = round(setpoint - tolerance, 4)
 
@@ -2420,6 +2558,8 @@ def run_automated_control_cycle(
 
     if startupPhase == STARTUP_PHASE_PRIMING:
         # Keep all temperature systems (heater & peltier cooler) strictly OFF while initial refill pumps are running
+        _track_heating_tank_sensor_na(heating_tank_temp)
+        _track_main_temp_sensor_na(temperature)
         if heaterActive:
             _set_heater_relay(False)
         if peltiersActive:
@@ -2442,6 +2582,7 @@ def run_automated_control_cycle(
         setHeatingValvePosition(0)
         setCoolingValvePosition(0)
 
+        _track_main_temp_sensor_na(temperature)
         applyHeatingTankControl(heating_tank_temp, heating_tank_setpoint)
 
         # Allow DO adjustment in parallel while waiting for heating tank to reach setpoint
@@ -2452,7 +2593,7 @@ def run_automated_control_cycle(
 
         # Heating tank is considered adjusted once 3 consecutive readings reach the optimal range (>= setpoint - 1.0C)
         if (
-            heating_tank_temp is not None
+            not _is_invalid_temp_reading(heating_tank_temp)
             and _heating_tank_consecutive_optimal >= TEMP_CONSECUTIVE_REQUIRED
             and not _heating_pump_cooldown_active
         ):
@@ -2474,7 +2615,7 @@ def run_automated_control_cycle(
             applyDissolvedOxygenControl(do_level, do_setpoint)
 
         # Check main tank temperature stabilization
-        if temperature is not None and temp_setpoint is not None:
+        if not _is_invalid_temp_reading(temperature) and temp_setpoint is not None:
             high = round(float(temp_setpoint) + TEMP_TOLERANCE, 4)
             low = round(float(temp_setpoint) - TEMP_TOLERANCE, 4)
             if low < round(float(temperature), 4) < high:
@@ -2493,7 +2634,7 @@ def run_automated_control_cycle(
     # Normal automated operation (STARTUP_PHASE_RUNNING or STARTUP_PHASE_IDLE)
     if _peltiers_always_on and not peltiersActive:
         _set_peltiers_relay(True)
-    if temperature is not None and temp_setpoint is not None:
+    if temp_setpoint is not None or _is_invalid_temp_reading(temperature):
         applyTemperatureControl(temperature, temp_setpoint, secondary_temp=secondary_temp)
     applyHeatingTankControl(heating_tank_temp, heating_tank_setpoint)
     if do_level is not None and do_setpoint is not None:
@@ -2584,13 +2725,13 @@ if isRpiPresent:
         print(f"[RPI] DS18B20 Main tank sensor found: {_temp_device_file}")
     else:
         _temp_device_file = None
-        print("[RPI] DS18B20 Main tank sensor not found - Main tank temperature will fall back to simulation")
+        print("[RPI] DS18B20 Main tank sensor not found - Main tank temperature will report N/A (no simulated fallback)")
 
     if _os.path.exists(_temp_secondary_device_file):
         print(f"[RPI] DS18B20 Mixing sensor found: {_temp_secondary_device_file}")
     else:
         _temp_secondary_device_file = None
-        print("[RPI] DS18B20 Mixing sensor not found - Mixing temperature will use simulated value")
+        print("[RPI] DS18B20 Mixing sensor not found - Mixing temperature will report N/A")
 
     if _heating_id and _os.path.exists(_base_dir + _heating_id + "/w1_slave"):
         _temp_heating_device_file = _base_dir + _heating_id + "/w1_slave"
@@ -2608,7 +2749,7 @@ if isRpiPresent:
     if _temp_heating_device_file is not None:
         print(f"[RPI] DS18B20 Heating tank sensor found: {_temp_heating_device_file}")
     else:
-        print("[RPI] DS18B20 Heating tank sensor not found - Heating tank temperature will use simulated value")
+        print("[RPI] DS18B20 Heating tank sensor not found - Heating tank temperature will report N/A (heater safety lockout will prevent unmonitored operation)")
 
 
 def _read_temp_raw():
@@ -2647,7 +2788,7 @@ def _parse_ds18b20(device_file: str, label: str):
 
         equals_pos = lines[1].find("t=")
         if equals_pos == -1:
-            print(f"[RPI] {label} DS18B20 parse error - using simulated value")
+            print(f"[RPI] {label} DS18B20 parse error - reporting N/A")
             return None
 
         try:
@@ -2799,8 +2940,8 @@ _maintenance_components = {
     "heating_valve": 0,
     "cooling_valve": 100,
     "peltiers": False,
-    "aerator_valve_1": True,
-    "aerator_valve_2": True,
+    "aerator_valve_1": False,
+    "aerator_valve_2": False,
     "bleed_valve": 0,
     "heating_pump": False,
     "cooling_pump": False,
@@ -2889,13 +3030,16 @@ def get_thermal_indicator_state() -> dict:
 def begin_startup_maintenance_mode(app=None) -> dict:
     """
     Place the system in initial maintenance mode on boot so the maintenance modal is
-    displayed first. Normal startup operation (priming, automated control, always-on mixer)
+    displayed first, with both aerator solenoid valves closed by default.
+    Normal startup operation (priming, automated control, always-on mixer)
     begins once the user presses 'Return to Normal Mode' (exit_maintenance_mode).
     """
     global _startup_maintenance_pending, _startup_app_ref
     with _maintenance_lock:
         if app is not None:
             _startup_app_ref = app
+        # By default during initial launch in maintenance mode, both aerator valves are closed
+        setDoSolenoidValveCount(0)
         _startup_maintenance_pending = True
         return enter_maintenance_mode()
 
@@ -3240,12 +3384,16 @@ def exit_maintenance_mode() -> dict:
         saved = snapshot.get("components", _current_normal_component_states())
 
         # 1. Revert stepper valves physically ONLY if their physical position changed
-        _apply_maintenance_heating_valve(saved["heating_valve"])
-        _apply_maintenance_cooling_valve(saved["cooling_valve"])
+        # Safety: if main tank sensor N/A lockout is active, force both heating and cooling valves CLOSED (0%)
+        target_heat_valve = 0 if _main_temp_sensor_na_lockout else saved["heating_valve"]
+        target_cool_valve = 0 if _main_temp_sensor_na_lockout else saved["cooling_valve"]
+        _apply_maintenance_heating_valve(target_heat_valve)
+        _apply_maintenance_cooling_valve(target_cool_valve)
         _apply_maintenance_bleed_valve(saved.get("bleed_valve", 0))
 
-        # 2. Revert heater relay
-        _apply_maintenance_heater(saved["heater"])
+        # 2. Revert heater relay (force OFF if heating tank sensor N/A lockout is active)
+        target_heater = False if _heating_tank_sensor_na_lockout else saved["heater"]
+        _apply_maintenance_heater(target_heater)
 
         # 3. Revert all 8 peltier modules
         _apply_maintenance_peltiers(saved["peltiers"])
@@ -3262,20 +3410,20 @@ def exit_maintenance_mode() -> dict:
         _apply_maintenance_mixing_fan(saved["mixing_fan"])
 
         # 7. Restore normal-mode software state variables from snapshot
-        heatingSystemActive = snapshot.get("heatingSystemActive", False)
-        coolingSystemActive = snapshot.get("coolingSystemActive", saved["peltiers"])
+        heatingSystemActive = False if _main_temp_sensor_na_lockout else snapshot.get("heatingSystemActive", False)
+        coolingSystemActive = False if _main_temp_sensor_na_lockout else snapshot.get("coolingSystemActive", saved["peltiers"])
         peltiersActive = snapshot.get("peltiersActive", saved["peltiers"])
         _peltiers_always_on = snapshot.get("_peltiers_always_on", False)
-        heaterActive = snapshot.get("heaterActive", saved["heater"])
+        heaterActive = False if _heating_tank_sensor_na_lockout else snapshot.get("heaterActive", saved["heater"])
 
-        heatingValvePosition = int(saved["heating_valve"])
-        coolingValvePosition = int(saved["cooling_valve"])
+        heatingValvePosition = int(target_heat_valve)
+        coolingValvePosition = int(target_cool_valve)
         heatingValveOpen = (heatingValvePosition == 100)
         coolingValveOpen = (coolingValvePosition == 100)
         _last_synced_heating_valve_open = heatingValveOpen
         _last_synced_cooling_valve_open = coolingValveOpen
-        heatingValve90Origin = _maintenance_valve_origins.get("heating_valve")
-        coolingValve90Origin = _maintenance_valve_origins.get("cooling_valve")
+        heatingValve90Origin = None if _main_temp_sensor_na_lockout else _maintenance_valve_origins.get("heating_valve")
+        coolingValve90Origin = None if _main_temp_sensor_na_lockout else _maintenance_valve_origins.get("cooling_valve")
 
         heatingPumpActive = snapshot.get("heatingPumpActive", saved["heating_pump"])
         coolingPumpActive = snapshot.get("coolingPumpActive", saved["cooling_pump"])
@@ -3323,27 +3471,27 @@ def exit_maintenance_mode() -> dict:
                 _startup_pump_timer = threading.Timer(rem, _finish_startup_priming)
                 _startup_pump_timer.daemon = True
                 _startup_pump_timer.start()
-            elif paused_refill_target is not None and paused_refill_rem is not None:
+            elif not _main_temp_sensor_na_lockout and paused_refill_target is not None and paused_refill_rem is not None:
                 rem = max(0.01, float(paused_refill_rem))
                 _valve_refill_active = paused_refill_target
                 _valve_refill_deadline = time.monotonic() + rem
                 _valve_refill_timer = threading.Timer(rem, _on_valve_refill_complete, args=(paused_refill_target,))
                 _valve_refill_timer.daemon = True
                 _valve_refill_timer.start()
-            elif paused_open_target is not None and paused_open_rem is not None:
+            elif not _main_temp_sensor_na_lockout and paused_open_target is not None and paused_open_rem is not None:
                 _ensure_valve_open_cycle(
                     paused_open_target,
                     duration=max(0.01, float(paused_open_rem)),
                     run_pumps_during_open=bool(paused_open_refill),
                 )
-            elif paused_90_pump_stop_rem is not None:
+            elif not _main_temp_sensor_na_lockout and paused_90_pump_stop_rem is not None:
                 rem = max(0.01, float(paused_90_pump_stop_rem))
                 _valve_90_pump_active = True
                 _valve_90_pump_stop_deadline = time.monotonic() + rem
                 _valve_90_pump_stop_timer = threading.Timer(rem, _on_valve_90_pump_stop)
                 _valve_90_pump_stop_timer.daemon = True
                 _valve_90_pump_stop_timer.start()
-            elif paused_90_wait_rem is not None:
+            elif not _main_temp_sensor_na_lockout and paused_90_wait_rem is not None:
                 _ensure_valve_90_pump_cycle(wait_duration=max(0.01, float(paused_90_wait_rem)))
 
         print("[MAINTENANCE] Exited maintenance mode - all component states reverted to normal operation")
@@ -3416,6 +3564,9 @@ def cleanupGpio():
     global pigpio_pi, ledPwm, mosfet, maintenanceModeActive, _maintenance_snapshot
     global _startup_maintenance_pending, _startup_app_ref, _system_startup_initialized
     global _peltiers_always_on, startupPhase, _active_temp_control_mode
+    global _dosvcounter, doSolenoidValveOpen
+    global _heating_tank_consecutive_na, _heating_tank_sensor_na_lockout
+    global _main_temp_consecutive_na, _main_temp_sensor_na_lockout
     maintenanceModeActive = False
     _startup_maintenance_pending = False
     _startup_app_ref = None
@@ -3424,6 +3575,12 @@ def cleanupGpio():
     _peltiers_always_on = False
     startupPhase = STARTUP_PHASE_IDLE
     _active_temp_control_mode = None
+    _dosvcounter = 0
+    doSolenoidValveOpen = False
+    _heating_tank_consecutive_na = 0
+    _heating_tank_sensor_na_lockout = False
+    _main_temp_consecutive_na = 0
+    _main_temp_sensor_na_lockout = False
     if _mixer_timer is not None:
         try:
             _mixer_timer.cancel()
