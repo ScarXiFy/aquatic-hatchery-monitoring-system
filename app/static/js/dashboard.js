@@ -553,8 +553,70 @@
       element.textContent = "Optimal";
       return;
     }
+    if (state === "unavailable") {
+      element.textContent = "Not Detected";
+      element.classList.add("status-neutral");
+      return;
+    }
     element.textContent = "Waiting";
     element.classList.add("status-neutral");
+  }
+
+  function isSensorUnavailable(metric, reading) {
+    if (!reading) return false;
+    if (reading.sensor_status && reading.sensor_status[metric] === false) {
+      return true;
+    }
+    const rawValue = reading[metric];
+    if (rawValue === "N/A") {
+      return true;
+    }
+    if (
+      (metric === "temperature" || metric === "heating_tank_temperature") &&
+      rawValue !== null &&
+      rawValue !== undefined &&
+      rawValue !== "" &&
+      !Number.isNaN(Number(rawValue)) &&
+      Math.abs(Number(rawValue) - 85.0) < 0.01
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function hasValidMetricValue(metric, reading) {
+    if (!reading || isSensorUnavailable(metric, reading)) {
+      return false;
+    }
+    const rawValue = reading[metric];
+    return (
+      rawValue !== null &&
+      rawValue !== undefined &&
+      rawValue !== "" &&
+      !Number.isNaN(Number(rawValue))
+    );
+  }
+
+  function updateThermalIndicators(status) {
+    if (!status || typeof status !== "object") return;
+    const heaterEl = document.getElementById("heater-indicator");
+    const coolerEl = document.getElementById("cooler-indicator");
+
+    if (heaterEl && status.heater_on !== undefined) {
+      const isOn = Boolean(status.heater_on);
+      heaterEl.classList.toggle("is-on", isOn);
+      const label = `Heater: ${isOn ? "On" : "Off"}`;
+      heaterEl.setAttribute("aria-label", label);
+      heaterEl.title = label;
+    }
+
+    if (coolerEl && status.cooler_on !== undefined) {
+      const isOn = Boolean(status.cooler_on);
+      coolerEl.classList.toggle("is-on", isOn);
+      const label = `Peltier Coolers: ${isOn ? "On" : "Off"}`;
+      coolerEl.setAttribute("aria-label", label);
+      coolerEl.title = label;
+    }
   }
   function gaugeDegrees(metric, value) {
     const config = getMetricConfig(metric);
@@ -668,6 +730,14 @@
 
     updateSetpointOverlay(metric);
 
+    if (isSensorUnavailable(metric, reading)) {
+      valueElement.textContent = "N/A";
+      setBadgeState(statusElement, "unavailable");
+      gaugeElement.style.setProperty("--gauge-progress", "0deg");
+      gaugeElement.style.setProperty("--gauge-color", "#94a3b8");
+      return;
+    }
+
     const rawValue = reading[metric];
     if (rawValue === null || rawValue === undefined || rawValue === "" || Number.isNaN(Number(rawValue))) {
       valueElement.textContent = "--";
@@ -700,6 +770,9 @@
     // if one hits warning, display warning; etc.).
     const nonAdjustingStates = Object.keys(metrics)
       .filter((metric) => {
+        if (!hasValidMetricValue(metric, reading)) {
+          return true;
+        }
         const val = Number(reading[metric]);
         const isAdjusting =
           (metric === "temperature" || metric === "dissolved_oxygen") &&
@@ -707,6 +780,9 @@
         return !isAdjusting;
       })
       .map((metric) => {
+        if (!hasValidMetricValue(metric, reading)) {
+          return "neutral";
+        }
         const val = Number(reading[metric]);
         return conditionFor(metric, val);
       });
@@ -1019,11 +1095,23 @@
   function checkAlertTriggers(reading) {
     if (!reading) return;
     if (!thresholds || !thresholds.length) return;
+    if (
+      window.HatcheryMaintenance &&
+      typeof window.HatcheryMaintenance.isStartupMaintenance === "function" &&
+      window.HatcheryMaintenance.isStartupMaintenance()
+    ) {
+      return;
+    }
     const timeFormatted = formatTimestamp(reading.timestamp);
     const timeOnlyFormatted = formatTimeOnly(reading.timestamp);
     let newlyTriggered = false;
 
     Object.keys(metricDisplayNames).forEach((metric) => {
+      if (!hasValidMetricValue(metric, reading)) {
+        activeAlertsMap.delete(metric);
+        previousMetricStates[metric] = "neutral";
+        return;
+      }
       const val = Number(reading[metric]);
       const state = conditionFor(metric, val);
       const isAdjusting = (metric === "temperature" || metric === "dissolved_oxygen") && isRateOfChangeAdjusting(metric, val);
@@ -1220,12 +1308,24 @@
     latestReading = reading;
     Object.keys(metrics).forEach((metric) => updateGauge(metric, reading));
     Object.keys(extraGaugeMetrics).forEach((metric) => updateGauge(metric, reading));
+    if (reading && reading.thermal_status) {
+      updateThermalIndicators(reading.thermal_status);
+    } else if (reading && (reading.heater_on !== undefined || reading.cooler_on !== undefined)) {
+      updateThermalIndicators({
+        heater_on: reading.heater_on,
+        cooler_on: reading.cooler_on,
+      });
+    }
     updateNavStatus(reading);
     checkAlertTriggers(reading);
   }
 
   function metricStats(metric, readings) {
-    const values = readings.map((reading) => Number(reading[metric])).filter((value) => !Number.isNaN(value));
+    const values = readings
+      .map((reading) => reading[metric])
+      .filter((raw) => raw !== null && raw !== undefined && raw !== "" && raw !== "N/A")
+      .map((raw) => Number(raw))
+      .filter((value) => !Number.isNaN(value));
     if (!values.length) {
       return { current: null, min: null, max: null, average: null };
     }
@@ -1442,6 +1542,9 @@
         });
         updateSliders(payload.sliders, payload.setpoint_times, payload.is_system_start, payload.adjusting_state);
       }
+      if (payload.thermal_status) {
+        updateThermalIndicators(payload.thermal_status);
+      }
       if (payload.valves) {
         document.querySelectorAll("[data-valve]").forEach((button) => {
           const v = button.dataset.valve;
@@ -1464,6 +1567,9 @@
         return;
       }
       const payload = await response.json();
+      if (payload.thermal_status) {
+        updateThermalIndicators(payload.thermal_status);
+      }
       if (payload.reading) {
         updateGauges(payload.reading);
       }
@@ -1868,6 +1974,19 @@
       window.dispatchEvent(new CustomEvent("hatchery:thresholds", { detail: thresholds }));
     });
 
+    socket.on("thermal_status_updated", (status) => {
+      updateThermalIndicators(status);
+    });
+
+    socket.on("maintenance_updated", (data) => {
+      if (data && data.components) {
+        updateThermalIndicators({
+          heater_on: Boolean(data.components.heater),
+          cooler_on: Boolean(data.components.peltiers),
+        });
+      }
+    });
+
     socket.on("sensor_update", (reading) => {
       updateGauges(reading);
       
@@ -2089,6 +2208,7 @@
       minimizeOverlay,
       dismissOverlay,
       showOverlay,
+      updateThermalIndicators,
     };
   }
 })();

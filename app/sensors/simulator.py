@@ -1,3 +1,4 @@
+import math
 import random
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ from app.api.piUtils import (
     applyDissolvedOxygenControl,
     run_automated_control_cycle,
     is_maintenance_mode,
+    get_thermal_indicator_state,
     read_temp_sensor,
     read_secondary_temp_sensor,
     read_heating_tank_temp_sensor,
@@ -25,6 +27,10 @@ current_heating_tank_temp = None
 current_do_voltage = None
 current_ph_voltage = None
 current_sal_voltage = None
+
+
+def _is_valid_number(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
 def generate_sensor_reading():
@@ -50,19 +56,30 @@ def generate_sensor_reading():
     # 1. Main Tank Temperature (Digital DS18B20, raw value in °C)
     sensor_temp = read_temp_sensor()
     if sensor_temp is not None:
-        if abs(sensor_temp - 85.0) < 0.01:
-            print("[WARN] Main tank sensor returned invalid 85.0C power-on reading - ignoring")
-            raw_temp = current_temp if current_temp is not None else 26.0
+        if not _is_valid_number(sensor_temp) or abs(float(sensor_temp) - 85.0) < 0.01:
+            print("[WARN] Main tank sensor returned invalid 85.0C power-on reading - reporting N/A")
+            raw_temp = None
         else:
-            raw_temp = sensor_temp
-            current_temp = sensor_temp
+            raw_temp = float(sensor_temp)
+            current_temp = raw_temp
+    elif isRpiPresent:
+        # Running on Raspberry Pi hardware: sensor not detected -> report None (N/A on gauge)
+        raw_temp = None
     else:
         if current_temp is None:
             latest = get_latest_reading()
-            if latest and "raw_temperature" in latest and abs(latest["raw_temperature"] - 85.0) >= 0.01:
-                current_temp = latest["raw_temperature"]
-            elif latest and "temperature" in latest and abs(latest["temperature"] - 85.0) >= 0.01:
-                current_temp = latest["temperature"]
+            if (
+                latest
+                and _is_valid_number(latest.get("raw_temperature"))
+                and abs(latest["raw_temperature"] - 85.0) >= 0.01
+            ):
+                current_temp = float(latest["raw_temperature"])
+            elif (
+                latest
+                and _is_valid_number(latest.get("temperature"))
+                and abs(latest["temperature"] - 85.0) >= 0.01
+            ):
+                current_temp = float(latest["temperature"])
             else:
                 current_temp = 26.0
 
@@ -80,23 +97,27 @@ def generate_sensor_reading():
     # 2. Secondary/Mixing Tank Temperature (Digital DS18B20, raw value in °C)
     secondary_temp = read_secondary_temp_sensor()
     if secondary_temp is not None:
-        if abs(secondary_temp - 85.0) < 0.01:
-            raw_mixing_temp = 26.0
+        if not _is_valid_number(secondary_temp) or abs(float(secondary_temp) - 85.0) < 0.01:
+            raw_mixing_temp = None
         else:
-            raw_mixing_temp = secondary_temp
+            raw_mixing_temp = float(secondary_temp)
+    elif isRpiPresent:
+        raw_mixing_temp = None
     else:
         raw_mixing_temp = round(26.0 + random.uniform(-0.08, 0.08), 2)
 
     # 2b. Heating Tank Temperature (Digital DS18B20, raw value in °C)
     heating_sensor_temp = read_heating_tank_temp_sensor()
     if heating_sensor_temp is not None:
-        if abs(heating_sensor_temp - 85.0) < 0.01:
-            raw_heating_tank_temp = (
-                current_heating_tank_temp if current_heating_tank_temp is not None else target_heating_tank_temp
-            )
+        if not _is_valid_number(heating_sensor_temp) or abs(float(heating_sensor_temp) - 85.0) < 0.01:
+            print("[WARN] Heating tank sensor returned invalid 85.0C power-on reading - reporting N/A")
+            raw_heating_tank_temp = None
         else:
-            raw_heating_tank_temp = heating_sensor_temp
-            current_heating_tank_temp = heating_sensor_temp
+            raw_heating_tank_temp = float(heating_sensor_temp)
+            current_heating_tank_temp = raw_heating_tank_temp
+    elif isRpiPresent:
+        # Running on Raspberry Pi hardware: heating tank sensor not detected -> report None (N/A on gauge)
+        raw_heating_tank_temp = None
     else:
         if current_heating_tank_temp is None:
             current_heating_tank_temp = target_heating_tank_temp
@@ -117,19 +138,19 @@ def generate_sensor_reading():
             from app.services.do_sensor import DOSensorService
             do_sensor = DOSensorService()
             val = do_sensor.read_raw_voltage() if hasattr(do_sensor, "read_raw_voltage") else None
-            if isinstance(val, (int, float)):
+            if _is_valid_number(val):
                 raw_do = float(val)
             elif hasattr(do_sensor, "read_do"):
                 do_val = do_sensor.read_do()
-                if isinstance(do_val, (int, float)):
+                if _is_valid_number(do_val):
                     raw_do = float(do_val)
         except Exception:
-            pass
+            raw_do = None
 
     if raw_do is not None:
         current_do_voltage = raw_do
-    else:
-        # Compute target voltage for simulated DO target based on latest calibration
+    elif not isRpiPresent:
+        # Compute target voltage for simulated DO target based on latest calibration (PC simulation only)
         try:
             do_cal = get_latest_calibration("do")
             m, b = float(do_cal["slope"]), float(do_cal["offset"])
@@ -139,7 +160,7 @@ def generate_sensor_reading():
 
         if current_do_voltage is None:
             latest = get_latest_reading()
-            if latest and "raw_dissolved_oxygen" in latest and isinstance(latest["raw_dissolved_oxygen"], (int, float)):
+            if latest and _is_valid_number(latest.get("raw_dissolved_oxygen")):
                 current_do_voltage = float(latest["raw_dissolved_oxygen"])
             else:
                 current_do_voltage = target_v
@@ -165,21 +186,21 @@ def generate_sensor_reading():
             from app.services.salinity_sensor import SalinitySensorService
             sal_sensor = SalinitySensorService()
             val = sal_sensor.read_raw_voltage() if hasattr(sal_sensor, "read_raw_voltage") else None
-            if isinstance(val, (int, float)):
+            if _is_valid_number(val):
                 raw_sal = float(val)
             elif hasattr(sal_sensor, "read_salinity"):
                 sal_val = sal_sensor.read_salinity()
-                if isinstance(sal_val, (int, float)):
+                if _is_valid_number(sal_val):
                     raw_sal = float(sal_val)
         except Exception:
-            pass
+            raw_sal = None
 
     if raw_sal is not None:
         current_sal_voltage = raw_sal
-    else:
+    elif not isRpiPresent:
         if current_sal_voltage is None:
             latest = get_latest_reading()
-            if latest and "raw_salinity" in latest and isinstance(latest["raw_salinity"], (int, float)):
+            if latest and _is_valid_number(latest.get("raw_salinity")):
                 current_sal_voltage = float(latest["raw_salinity"])
             else:
                 current_sal_voltage = 0.852  # ~32.6 ppt under standard slope
@@ -196,22 +217,22 @@ def generate_sensor_reading():
             from app.services.ph_sensor import PHSensorService
             ph_sensor = PHSensorService()
             val = ph_sensor.read_raw_voltage() if hasattr(ph_sensor, "read_raw_voltage") else None
-            if isinstance(val, (int, float)):
+            if _is_valid_number(val):
                 raw_ph = float(val)
             elif hasattr(ph_sensor, "read_ph"):
                 ph_val = ph_sensor.read_ph()
-                if isinstance(ph_val, (int, float)):
+                if _is_valid_number(ph_val):
                     raw_ph = float(ph_val)
         except Exception:
-            pass
+            raw_ph = None
 
     if raw_ph is not None:
         current_ph_voltage = raw_ph
-    else:
+    elif not isRpiPresent:
         if current_ph_voltage is None:
             latest = get_latest_reading()
-            if latest and "raw_ph" in latest:
-                current_ph_voltage = latest["raw_ph"]
+            if latest and _is_valid_number(latest.get("raw_ph")):
+                current_ph_voltage = float(latest["raw_ph"])
             else:
                 current_ph_voltage = 1.605  # ~7.00 pH under default calibration
 
@@ -221,13 +242,22 @@ def generate_sensor_reading():
 
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        # Raw sensor readings:
+        # Raw sensor readings (None when sensor is not detected or invalid):
         "temperature": raw_temp,
         "dissolved_oxygen": raw_do,
         "salinity": raw_sal,
         "ph": raw_ph,
         "mixing_temperature": raw_mixing_temp,
         "heating_tank_temperature": raw_heating_tank_temp,
+        # Per-sensor detection status:
+        "sensor_status": {
+            "temperature": raw_temp is not None,
+            "dissolved_oxygen": raw_do is not None,
+            "salinity": raw_sal is not None,
+            "ph": raw_ph is not None,
+            "mixing_temperature": raw_mixing_temp is not None,
+            "heating_tank_temperature": raw_heating_tank_temp is not None,
+        },
         # Explicit raw keys:
         "raw_temperature": raw_temp,
         "raw_dissolved_oxygen": raw_do,
@@ -247,7 +277,7 @@ def start_sensor_simulator(socketio, app):
             raw_reading = generate_sensor_reading()
             reading = create_sensor_reading(raw_reading)
             heating_tank_temp = reading.get("heating_tank_temperature")
-            if heating_tank_temp is None:
+            if heating_tank_temp is None and raw_reading.get("heating_tank_temperature") is not None:
                 heating_tank_temp = raw_reading.get("heating_tank_temperature")
                 reading["heating_tank_temperature"] = heating_tank_temp
             # Keep CONTROL_STATE sliders updated for any other parts of the app
@@ -256,10 +286,14 @@ def start_sensor_simulator(socketio, app):
                 CONTROL_STATE["sliders"][key] = val
 
             update_adjusting_state_for_reading(reading, targets)
+            thermal_state = get_thermal_indicator_state()
+            reading["heater_on"] = thermal_state["heater_on"]
+            reading["cooler_on"] = thermal_state["cooler_on"]
+            reading["thermal_status"] = thermal_state
             socketio.emit("sensor_update", reading)
 
             secondary_temp = reading.get("mixing_temperature")
-            if secondary_temp is None:
+            if secondary_temp is None and not isRpiPresent:
                 secondary_temp = read_secondary_temp_sensor()
             # Automated controls & startup adjustment sequence only run in normal mode (paused during maintenance mode):
             if not is_maintenance_mode():
@@ -273,5 +307,6 @@ def start_sensor_simulator(socketio, app):
                     do_setpoint=targets.get("dissolved_oxygen_setpoint", 7.2),
                 )
                 update_adjusting_state_for_reading(reading, targets)
+                socketio.emit("thermal_status_updated", get_thermal_indicator_state())
 
             socketio.sleep(interval)

@@ -167,15 +167,15 @@ class TestTempDebounceAndDoControl(unittest.TestCase):
 
     def test_simulator_ignores_85c_sensor_reading(self):
         """
-        simulator.generate_sensor_reading must reject 85.0°C and not overwrite
-        current_temp or trigger cooling.
+        simulator.generate_sensor_reading must reject 85.0°C as undetected (None -> N/A on gauge)
+        and not overwrite current_temp or trigger cooling.
         """
         simulator.current_temp = 25.5
         with patch("app.sensors.simulator.read_temp_sensor", return_value=85.0):
             reading = generate_sensor_reading()
-            # current_temp must not be 85.0
-            self.assertNotEqual(reading["temperature"], 85.0)
-            self.assertLess(reading["temperature"], 35.0)
+            self.assertIsNone(reading["temperature"])
+            self.assertFalse(reading["sensor_status"]["temperature"])
+            self.assertEqual(simulator.current_temp, 25.5)
             self.assertFalse(piUtils.coolingSystemActive)
 
     # -------------------------------------------------------------------------

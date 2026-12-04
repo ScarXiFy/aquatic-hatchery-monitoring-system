@@ -156,6 +156,47 @@ def ensure_default_calibrations(db=None):
     except Exception:
         pass
 
+    # Migrate raw_sensor_readings on existing DBs to allow NULL values when a sensor is not detected
+    try:
+        table_info = db.execute("PRAGMA table_info(raw_sensor_readings)").fetchall()
+        nullable_cols = {"temperature", "dissolved_oxygen", "salinity", "ph"}
+        if any(r["name"] in nullable_cols and r["notnull"] for r in table_info):
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS raw_sensor_readings_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    temperature REAL,
+                    dissolved_oxygen REAL,
+                    salinity REAL,
+                    ph REAL,
+                    mixing_temperature REAL,
+                    heating_tank_temperature REAL
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT INTO raw_sensor_readings_new (
+                    id, timestamp, temperature, dissolved_oxygen, salinity, ph,
+                    mixing_temperature, heating_tank_temperature
+                )
+                SELECT id, timestamp, temperature, dissolved_oxygen, salinity, ph,
+                       mixing_temperature, heating_tank_temperature
+                FROM raw_sensor_readings
+                """
+            )
+            db.execute("DROP TABLE raw_sensor_readings")
+            db.execute("ALTER TABLE raw_sensor_readings_new RENAME TO raw_sensor_readings")
+            db.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_raw_sensor_readings_timestamp
+                ON raw_sensor_readings (timestamp)
+                """
+            )
+    except Exception:
+        pass
+
     for sensor, defaults in DEFAULT_CALIBRATIONS.items():
         row = db.execute(
             "SELECT 1 FROM sensor_calibrations WHERE sensor = ? LIMIT 1",
@@ -346,37 +387,70 @@ def apply_calibration(sensor: str, raw_value: float, calibrations: dict = None, 
 # Sensor Readings & History
 # ---------------------------------------------------------------------------
 
+def _safe_optional_float(val, reject_85: bool = False):
+    """Convert value to float if valid, returning None for missing or invalid (e.g. 85.0°C) readings."""
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if num != num:  # NaN check
+        return None
+    if reject_85 and abs(num - 85.0) < 0.01:
+        return None
+    return num
+
+
+def _extract_raw_sensor_value(reading: dict, raw_key: str, key: str, default=None, reject_85: bool = False):
+    """Extract a raw sensor reading, preserving explicit None values when a sensor is not detected."""
+    if raw_key in reading:
+        return _safe_optional_float(reading[raw_key], reject_85=reject_85)
+    if key in reading:
+        return _safe_optional_float(reading[key], reject_85=reject_85)
+    return _safe_optional_float(default, reject_85=reject_85)
+
+
 def row_to_reading(row, calibrations=None):
     """
     Converts a database row from raw_sensor_readings into a calibrated reading dictionary
     for display on the frontend, applying the most recent stored calibration equations.
-    Also exposes the underlying raw readings.
+    Also exposes the underlying raw readings and per-sensor detection status.
     """
     if calibrations is None:
         calibrations = get_all_latest_calibrations()
 
-    raw_temp = float(row["temperature"])
-    raw_do = float(row["dissolved_oxygen"])
-    raw_sal = float(row["salinity"])
-    raw_ph = float(row["ph"])
+    row_keys = set(row.keys())
+    raw_temp = _safe_optional_float(row["temperature"], reject_85=True)
+    raw_do = _safe_optional_float(row["dissolved_oxygen"])
+    raw_sal = _safe_optional_float(row["salinity"])
+    raw_ph = _safe_optional_float(row["ph"])
     raw_mix = (
-        float(row["mixing_temperature"])
-        if ("mixing_temperature" in row.keys() and row["mixing_temperature"] is not None)
-        else 26.0
+        _safe_optional_float(row["mixing_temperature"], reject_85=True)
+        if "mixing_temperature" in row_keys
+        else None
     )
     raw_heating = (
-        float(row["heating_tank_temperature"])
-        if ("heating_tank_temperature" in row.keys() and row["heating_tank_temperature"] is not None)
+        _safe_optional_float(row["heating_tank_temperature"], reject_85=True)
+        if "heating_tank_temperature" in row_keys
         else None
     )
 
     # Calibrate values using the most recent equations in the database
-    cal_temp = apply_calibration("temp", raw_temp, calibrations)
-    cal_do = apply_calibration("do", raw_do, calibrations)
-    salinity_v25 = round(normalize_salinity_voltage_to_25c(raw_sal, cal_temp), 4)
-    cal_sal = apply_calibration("salinity", raw_sal, calibrations, temp_c=cal_temp)
-    cal_ph = apply_calibration("ph", raw_ph, calibrations)
-    cal_mix = apply_calibration("mixing_temp", raw_mix, calibrations)
+    cal_temp = apply_calibration("temp", raw_temp, calibrations) if raw_temp is not None else None
+    cal_do = apply_calibration("do", raw_do, calibrations) if raw_do is not None else None
+    salinity_v25 = (
+        round(normalize_salinity_voltage_to_25c(raw_sal, cal_temp), 4)
+        if raw_sal is not None
+        else None
+    )
+    cal_sal = (
+        apply_calibration("salinity", raw_sal, calibrations, temp_c=cal_temp)
+        if raw_sal is not None
+        else None
+    )
+    cal_ph = apply_calibration("ph", raw_ph, calibrations) if raw_ph is not None else None
+    cal_mix = apply_calibration("mixing_temp", raw_mix, calibrations) if raw_mix is not None else None
     cal_heating = (
         apply_calibration("heating_temp", raw_heating, calibrations)
         if raw_heating is not None
@@ -393,6 +467,15 @@ def row_to_reading(row, calibrations=None):
         "ph": cal_ph,
         "mixing_temperature": cal_mix,
         "heating_tank_temperature": cal_heating,
+        # Per-sensor detection status (False -> gauge displays N/A)
+        "sensor_status": {
+            "temperature": cal_temp is not None,
+            "dissolved_oxygen": cal_do is not None,
+            "salinity": cal_sal is not None,
+            "ph": cal_ph is not None,
+            "mixing_temperature": cal_mix is not None,
+            "heating_tank_temperature": cal_heating is not None,
+        },
         # Salinity voltage normalized to 25°C using Main Tank DS18B20 temperature
         "salinity_voltage_25c": salinity_v25,
         "salinity_temp_c": cal_temp,
@@ -437,17 +520,13 @@ def create_sensor_reading(reading):
     db = get_db()
     ensure_default_calibrations(db)
 
-    # Extract raw readings (supports both 'raw_ph' and 'ph' keys)
-    raw_temp = float(reading.get("raw_temperature", reading.get("temperature", 26.0)))
-    raw_do = float(reading.get("raw_dissolved_oxygen", reading.get("dissolved_oxygen", 1.162)))
-    raw_sal = float(reading.get("raw_salinity", reading.get("salinity", 0.852)))
-    raw_ph = float(reading.get("raw_ph", reading.get("ph", 1.605)))
-    raw_mix = reading.get("raw_mixing_temperature", reading.get("mixing_temperature", 26.0))
-    if raw_mix is not None:
-        raw_mix = float(raw_mix)
-    raw_heating = reading.get("raw_heating_tank_temperature", reading.get("heating_tank_temperature"))
-    if raw_heating is not None:
-        raw_heating = float(raw_heating)
+    # Extract raw readings (supports both 'raw_ph' and 'ph' keys; preserves explicit None for undetected sensors)
+    raw_temp = _extract_raw_sensor_value(reading, "raw_temperature", "temperature", default=26.0, reject_85=True)
+    raw_do = _extract_raw_sensor_value(reading, "raw_dissolved_oxygen", "dissolved_oxygen", default=1.162)
+    raw_sal = _extract_raw_sensor_value(reading, "raw_salinity", "salinity", default=0.852)
+    raw_ph = _extract_raw_sensor_value(reading, "raw_ph", "ph", default=1.605)
+    raw_mix = _extract_raw_sensor_value(reading, "raw_mixing_temperature", "mixing_temperature", default=26.0, reject_85=True)
+    raw_heating = _extract_raw_sensor_value(reading, "raw_heating_tank_temperature", "heating_tank_temperature", default=None, reject_85=True)
     timestamp = reading.get("timestamp") or datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     cursor = db.execute(
@@ -471,18 +550,36 @@ def create_sensor_reading(reading):
     # Retrieve most recent calibrations
     calibrations = get_all_latest_calibrations(db)
 
-    # Calculate calibrated values using DB equations
-    cal_temp = apply_calibration("temp", raw_temp, calibrations)
-    cal_do = apply_calibration("do", raw_do, calibrations)
-    salinity_v25 = round(normalize_salinity_voltage_to_25c(raw_sal, cal_temp), 4)
-    cal_sal = apply_calibration("salinity", raw_sal, calibrations, temp_c=cal_temp)
-    cal_ph = apply_calibration("ph", raw_ph, calibrations)
-    cal_mix = apply_calibration("mixing_temp", raw_mix if raw_mix is not None else 26.0, calibrations)
+    # Calculate calibrated values using DB equations (None when sensor not detected)
+    cal_temp = apply_calibration("temp", raw_temp, calibrations) if raw_temp is not None else None
+    cal_do = apply_calibration("do", raw_do, calibrations) if raw_do is not None else None
+    salinity_v25 = (
+        round(normalize_salinity_voltage_to_25c(raw_sal, cal_temp), 4)
+        if raw_sal is not None
+        else None
+    )
+    cal_sal = (
+        apply_calibration("salinity", raw_sal, calibrations, temp_c=cal_temp)
+        if raw_sal is not None
+        else None
+    )
+    cal_ph = apply_calibration("ph", raw_ph, calibrations) if raw_ph is not None else None
+    cal_mix = apply_calibration("mixing_temp", raw_mix, calibrations) if raw_mix is not None else None
     cal_heating = (
         apply_calibration("heating_temp", raw_heating, calibrations)
         if raw_heating is not None
         else None
     )
+
+    sensor_status = dict(reading.get("sensor_status") or {})
+    sensor_status.update({
+        "temperature": cal_temp is not None,
+        "dissolved_oxygen": cal_do is not None,
+        "salinity": cal_sal is not None,
+        "ph": cal_ph is not None,
+        "mixing_temperature": cal_mix is not None,
+        "heating_tank_temperature": cal_heating is not None,
+    })
 
     return {
         "id": row_id,
@@ -493,6 +590,7 @@ def create_sensor_reading(reading):
         "ph": cal_ph,
         "mixing_temperature": cal_mix,
         "heating_tank_temperature": cal_heating,
+        "sensor_status": sensor_status,
         "salinity_voltage_25c": salinity_v25,
         "salinity_temp_c": cal_temp,
         "raw_temperature": raw_temp,
@@ -595,10 +693,12 @@ def get_history(range_name="day", mode="last_24h"):
             FROM raw_sensor_readings
             WHERE timestamp >= ?
               AND timestamp <= ?
-              AND temperature IS NOT NULL AND temperature != ''
-              AND dissolved_oxygen IS NOT NULL AND dissolved_oxygen != ''
-              AND salinity IS NOT NULL AND salinity != ''
-              AND ph IS NOT NULL AND ph != ''
+              AND (
+                (temperature IS NOT NULL AND temperature != '')
+                OR (dissolved_oxygen IS NOT NULL AND dissolved_oxygen != '')
+                OR (salinity IS NOT NULL AND salinity != '')
+                OR (ph IS NOT NULL AND ph != '')
+              )
             ORDER BY timestamp ASC, id ASC
             """,
             (start_str, end_str),
@@ -617,10 +717,12 @@ def get_history(range_name="day", mode="last_24h"):
             FROM sensor_readings
             WHERE timestamp >= ?
               AND timestamp <= ?
-              AND temperature IS NOT NULL AND temperature != ''
-              AND dissolved_oxygen IS NOT NULL AND dissolved_oxygen != ''
-              AND salinity IS NOT NULL AND salinity != ''
-              AND ph IS NOT NULL AND ph != ''
+              AND (
+                (temperature IS NOT NULL AND temperature != '')
+                OR (dissolved_oxygen IS NOT NULL AND dissolved_oxygen != '')
+                OR (salinity IS NOT NULL AND salinity != '')
+                OR (ph IS NOT NULL AND ph != '')
+              )
             ORDER BY timestamp ASC, id ASC
             """,
             (start_str, end_str),
@@ -712,10 +814,12 @@ def get_yesterday_or_last_day():
             FROM raw_sensor_readings
             WHERE timestamp >= ?
               AND timestamp <= ?
-              AND temperature IS NOT NULL AND temperature != ''
-              AND dissolved_oxygen IS NOT NULL AND dissolved_oxygen != ''
-              AND salinity IS NOT NULL AND salinity != ''
-              AND ph IS NOT NULL AND ph != ''
+              AND (
+                (temperature IS NOT NULL AND temperature != '')
+                OR (dissolved_oxygen IS NOT NULL AND dissolved_oxygen != '')
+                OR (salinity IS NOT NULL AND salinity != '')
+                OR (ph IS NOT NULL AND ph != '')
+              )
             ORDER BY timestamp ASC, id ASC
             """,
             (start_str, end_str),
@@ -733,10 +837,12 @@ def get_yesterday_or_last_day():
             FROM sensor_readings
             WHERE timestamp >= ?
               AND timestamp <= ?
-              AND temperature IS NOT NULL AND temperature != ''
-              AND dissolved_oxygen IS NOT NULL AND dissolved_oxygen != ''
-              AND salinity IS NOT NULL AND salinity != ''
-              AND ph IS NOT NULL AND ph != ''
+              AND (
+                (temperature IS NOT NULL AND temperature != '')
+                OR (dissolved_oxygen IS NOT NULL AND dissolved_oxygen != '')
+                OR (salinity IS NOT NULL AND salinity != '')
+                OR (ph IS NOT NULL AND ph != '')
+              )
             ORDER BY timestamp ASC, id ASC
             """,
             (start_str, end_str),

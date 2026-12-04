@@ -1027,13 +1027,13 @@
         if (r.salinity_voltage_25c !== undefined && r.salinity_voltage_25c !== null && isFinite(Number(r.salinity_voltage_25c))) {
           return Number(r.salinity_voltage_25c);
         }
-        if (r.raw && r.raw.salinity !== undefined) {
+        if (r.raw && r.raw.salinity !== undefined && r.raw.salinity !== null) {
           return normalizeSalinityVoltageTo25C(Number(r.raw.salinity), getMainTankTempForSalinity());
         }
-        if (r.raw_salinity !== undefined) {
+        if (r.raw_salinity !== undefined && r.raw_salinity !== null) {
           return normalizeSalinityVoltageTo25C(Number(r.raw_salinity), getMainTankTempForSalinity());
         }
-        if (r.salinity !== undefined) {
+        if (r.salinity !== undefined && r.salinity !== null) {
           return (Number(r.salinity) - config.defaultOffset) / config.defaultSlope;
         }
       }
@@ -1048,20 +1048,20 @@
 
       // Prefer exact raw sensor readings sent from backend (raw voltages / temps)
       if (r.raw) {
-        if (sensorKey === "temp" && r.raw.temperature !== undefined) return Number(r.raw.temperature);
-        if (sensorKey === "mixing_temp" && r.raw.mixing_temperature !== undefined) return Number(r.raw.mixing_temperature);
+        if (sensorKey === "temp" && r.raw.temperature !== undefined && r.raw.temperature !== null) return Number(r.raw.temperature);
+        if (sensorKey === "mixing_temp" && r.raw.mixing_temperature !== undefined && r.raw.mixing_temperature !== null) return Number(r.raw.mixing_temperature);
         if (sensorKey === "heating_temp" && r.raw.heating_tank_temperature !== undefined && r.raw.heating_tank_temperature !== null) return Number(r.raw.heating_tank_temperature);
-        if (sensorKey === "ph" && r.raw.ph !== undefined) return Number(r.raw.ph);
-        if (sensorKey === "do" && r.raw.dissolved_oxygen !== undefined) return Number(r.raw.dissolved_oxygen);
+        if (sensorKey === "ph" && r.raw.ph !== undefined && r.raw.ph !== null) return Number(r.raw.ph);
+        if (sensorKey === "do" && r.raw.dissolved_oxygen !== undefined && r.raw.dissolved_oxygen !== null) return Number(r.raw.dissolved_oxygen);
       }
-      if (sensorKey === "temp" && r.raw_temperature !== undefined) return Number(r.raw_temperature);
-      if (sensorKey === "mixing_temp" && r.raw_mixing_temperature !== undefined) return Number(r.raw_mixing_temperature);
+      if (sensorKey === "temp" && r.raw_temperature !== undefined && r.raw_temperature !== null) return Number(r.raw_temperature);
+      if (sensorKey === "mixing_temp" && r.raw_mixing_temperature !== undefined && r.raw_mixing_temperature !== null) return Number(r.raw_mixing_temperature);
       if (sensorKey === "heating_temp" && r.raw_heating_tank_temperature !== undefined && r.raw_heating_tank_temperature !== null) return Number(r.raw_heating_tank_temperature);
-      if (sensorKey === "ph" && r.raw_ph !== undefined) return Number(r.raw_ph);
-      if (sensorKey === "do" && r.raw_dissolved_oxygen !== undefined) return Number(r.raw_dissolved_oxygen);
+      if (sensorKey === "ph" && r.raw_ph !== undefined && r.raw_ph !== null) return Number(r.raw_ph);
+      if (sensorKey === "do" && r.raw_dissolved_oxygen !== undefined && r.raw_dissolved_oxygen !== null) return Number(r.raw_dissolved_oxygen);
 
       // Fallbacks
-      if (sensorKey === "temp" && r.temperature !== undefined) {
+      if (sensorKey === "temp" && r.temperature !== undefined && r.temperature !== null) {
         return Number(r.temperature);
       }
       if (sensorKey === "mixing_temp") {
@@ -1070,10 +1070,10 @@
       if (sensorKey === "heating_temp" && r.heating_tank_temperature !== undefined && r.heating_tank_temperature !== null) {
         return Number(r.heating_tank_temperature);
       }
-      if (sensorKey === "ph" && r.ph !== undefined) {
+      if (sensorKey === "ph" && r.ph !== undefined && r.ph !== null) {
         return (Number(r.ph) - config.defaultOffset) / config.defaultSlope;
       }
-      if (sensorKey === "do" && r.dissolved_oxygen !== undefined) {
+      if (sensorKey === "do" && r.dissolved_oxygen !== undefined && r.dissolved_oxygen !== null) {
         return (Number(r.dissolved_oxygen) - config.defaultOffset) / config.defaultSlope;
       }
     }

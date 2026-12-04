@@ -35,6 +35,24 @@
       <div class="glass-panel slide-card live-card">
         <div class="slide-header">
           <h1 id="live-readings-title">Live Sensor Readings</h1>
+          <div class="thermal-indicators" id="thermal-indicators" aria-label="Heater and cooler status">
+            <span
+              class="thermal-indicator thermal-indicator-heater"
+              id="heater-indicator"
+              data-thermal-indicator="heater"
+              role="status"
+              aria-label="Heater: Off"
+              title="Heater: Off"
+            >H</span>
+            <span
+              class="thermal-indicator thermal-indicator-cooler"
+              id="cooler-indicator"
+              data-thermal-indicator="cooler"
+              role="status"
+              aria-label="Peltier Coolers: Off"
+              title="Peltier Coolers: Off"
+            >C</span>
+          </div>
         </div>
 
         <div class="gauge-grid">

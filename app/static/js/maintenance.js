@@ -1,6 +1,7 @@
 (function () {
   let maintenanceState = {
     active: false,
+    startup_maintenance: false,
     components: {
       heater: false,
       heating_valve: 0,
@@ -17,6 +18,7 @@
 
   let requestInFlight = false;
   let socketListenerBound = false;
+  let hasAutoOpenedStartupModal = false;
 
   const VALVE_COMPONENTS = new Set([
     "aerator_valve_1",
@@ -153,11 +155,37 @@
 
   function applyState(nextState) {
     if (!nextState || typeof nextState !== "object") return;
+    const wasStartupMaintenance = Boolean(maintenanceState.startup_maintenance);
     maintenanceState = {
       active: Boolean(nextState.active),
+      startup_maintenance: Boolean(nextState.startup_maintenance),
       components: Object.assign({}, maintenanceState.components, nextState.components || {}),
     };
     renderState();
+
+    if (
+      window.HatcheryRateOfChange &&
+      typeof window.HatcheryRateOfChange.updateThermalIndicators === "function"
+    ) {
+      window.HatcheryRateOfChange.updateThermalIndicators({
+        heater_on: Boolean(maintenanceState.components.heater),
+        cooler_on: Boolean(maintenanceState.components.peltiers),
+      });
+    }
+
+    // Auto-display the maintenance modal when the system starts in initial maintenance mode
+    if (maintenanceState.active && maintenanceState.startup_maintenance && !hasAutoOpenedStartupModal) {
+      hasAutoOpenedStartupModal = true;
+      const overlay = getEl("maintenance-modal-overlay");
+      if (overlay) {
+        overlay.hidden = false;
+      }
+    }
+
+    // Once user presses Return to Normal Mode from initial startup maintenance mode, close the modal
+    if (wasStartupMaintenance && !maintenanceState.active) {
+      closeModal();
+    }
   }
 
   async function fetchMaintenanceState() {
@@ -316,11 +344,16 @@
     fetchMaintenanceState();
   }
 
+  function isStartupMaintenance() {
+    return Boolean(maintenanceState.active && maintenanceState.startup_maintenance);
+  }
+
   window.HatcheryMaintenance = {
     openModal,
     closeModal,
     applyState,
     fetchMaintenanceState,
+    isStartupMaintenance,
   };
 
   if (document.readyState === "loading") {

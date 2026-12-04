@@ -52,6 +52,11 @@ def update_adjusting_state_for_reading(reading, targets=None):
     flags aligned with startup completion so alarms stay suppressed until all
     parameters (including the heating tank temperature) are fully adjusted.
     """
+    if piUtils.is_startup_maintenance_pending():
+        for metric in ("heating_tank_temperature", "temperature", "dissolved_oxygen"):
+            SETPOINT_ADJUSTING[metric] = True
+        return
+
     if piUtils.is_startup_adjusting():
         startup_ready = {
             "heating_tank_temperature": bool(piUtils._startup_heating_tank_ready),
@@ -105,7 +110,10 @@ CONTROL_STATE = {
 
 @api_bp.get("/readings/latest")
 def latest_reading():
-    return jsonify({"reading": get_latest_reading()})
+    return jsonify({
+        "reading": get_latest_reading(),
+        "thermal_status": piUtils.get_thermal_indicator_state(),
+    })
 
 
 @api_bp.get("/readings/trend")
@@ -247,6 +255,7 @@ def get_controls():
         "setpoint_times": SETPOINT_UPDATED_AT,
         "is_system_start": IS_SYSTEM_START,
         "adjusting_state": SETPOINT_ADJUSTING,
+        "thermal_status": piUtils.get_thermal_indicator_state(),
         "server_time": int(time.time() * 1000),
     })
 
@@ -535,8 +544,29 @@ def set_maintenance_mode():
     else:
         return jsonify({"error": "missing active boolean in payload"}), 400
 
+    was_startup_maintenance = piUtils.is_startup_maintenance_pending()
     state = piUtils.enter_maintenance_mode() if enable else piUtils.exit_maintenance_mode()
     _emit_maintenance_update(state)
+    try:
+        from app import socketio
+        if socketio:
+            socketio.emit("thermal_status_updated", piUtils.get_thermal_indicator_state())
+            if not enable and was_startup_maintenance:
+                now_ms = int(time.time() * 1000)
+                for metric in ("temperature", "heating_tank_temperature", "dissolved_oxygen"):
+                    SETPOINT_UPDATED_AT[metric] = now_ms
+                    IS_SYSTEM_START[metric] = True
+                    SETPOINT_ADJUSTING[metric] = True
+                socketio.emit("controls_updated", {
+                    "sliders": get_control_settings(),
+                    "valves": CONTROL_STATE.get("valves", {}),
+                    "setpoint_times": SETPOINT_UPDATED_AT,
+                    "is_system_start": IS_SYSTEM_START,
+                    "adjusting_state": SETPOINT_ADJUSTING,
+                    "server_time": now_ms,
+                })
+    except Exception:
+        pass
     return jsonify(state), 200
 
 

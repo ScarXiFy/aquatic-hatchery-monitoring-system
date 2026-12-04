@@ -459,6 +459,46 @@ input:focus-visible {
   border-radius: 8px;
 }
 
+/* Thermal Status Indicators (Heater 'H' & Peltier Cooler 'C') */
+.thermal-indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.thermal-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 2px solid #cbd5e1;
+  background: #e2e8f0;
+  color: #94a3b8;
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0;
+  user-select: none;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+
+.thermal-indicator-heater.is-on {
+  background: #ef4444;
+  border-color: #dc2626;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+}
+
+.thermal-indicator-cooler.is-on {
+  background: #3b82f6;
+  border-color: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(59, 130, 246, 0.45);
+}
+
 /* ==========================================================
    Screen 1: Live Sensor Readings
    ========================================================== */

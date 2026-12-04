@@ -175,9 +175,15 @@ class TestSimulatorIntegration(unittest.TestCase):
         mock_do_class.return_value = mock_do_service
         
         reading = generate_sensor_reading()
-        # Supports both raw voltage format (~1.45-1.65V) and calibrated pH (~7.0-8.5)
-        self.assertTrue(1.40 <= reading["ph"] <= 1.70 or 7.0 <= reading["ph"] <= 8.5)
-        self.assertTrue(0.70 <= reading["salinity"] <= 1.00 or 25.0 <= reading["salinity"] <= 35.0)
+        # On RPi hardware, undetected sensors return None (displayed as N/A on gauges)
+        self.assertIsNone(reading["ph"])
+        self.assertIsNone(reading["salinity"])
+        self.assertIsNone(reading["dissolved_oxygen"])
+        self.assertIsNone(reading["temperature"])
+        self.assertFalse(reading["sensor_status"]["ph"])
+        self.assertFalse(reading["sensor_status"]["salinity"])
+        self.assertFalse(reading["sensor_status"]["dissolved_oxygen"])
+        self.assertFalse(reading["sensor_status"]["temperature"])
         mock_ph_service.read_ph.assert_called_once()
         mock_sal_service.read_salinity.assert_called_once()
         mock_do_service.read_do.assert_called_once()

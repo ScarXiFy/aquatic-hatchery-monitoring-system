@@ -9,6 +9,9 @@ from app.api.piUtils import (
     initializeLed,
     mainValve,
     begin_initial_startup,
+    initialize_system_for_startup,
+    get_maintenance_state,
+    get_thermal_indicator_state,
 )
 
 SERVER_BOOT_TIME = time.time()
@@ -79,6 +82,7 @@ def register_socketio_events(socketio):
             local_connected_clients.add(sid)
         notify_client_connected(is_local=local)
         socketio.emit("server_ready", {"boot_id": SERVER_BOOT_TIME}, to=sid)
+        start_background_simulator(socketio)
         try:
             from app.models import get_control_settings, get_thresholds
             from app.api.routes import CONTROL_STATE, SETPOINT_UPDATED_AT, IS_SYSTEM_START, SETPOINT_ADJUSTING
@@ -95,11 +99,10 @@ def register_socketio_events(socketio):
             socketio.emit("thresholds_updated", {
                 "thresholds": thresholds_data
             }, to=sid)
-            from app.api.piUtils import get_maintenance_state
             socketio.emit("maintenance_updated", get_maintenance_state(), to=sid)
+            socketio.emit("thermal_status_updated", get_thermal_indicator_state(), to=sid)
         except Exception:
             pass
-        start_background_simulator(socketio)
 
     @socketio.on("disconnect")
     def handle_disconnect():
@@ -119,11 +122,7 @@ def start_background_simulator(socketio):
 
     _simulator_started = True
     app = current_app._get_current_object()
-    initializeBleedValveMotor(app)
-    initializeValveMotorStates(app)
-    initializeLed(app)
-    mainValve(True)
-    begin_initial_startup(app)
+    initialize_system_for_startup(app)
     socketio.start_background_task(
         start_sensor_simulator,
         socketio,

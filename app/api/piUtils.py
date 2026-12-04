@@ -8,7 +8,7 @@ import threading
 MIXER_SHUTDOWN_DELAY = 10.0          # Run-on time in seconds for mixer after cooling/heating stops
 STARTUP_PUMP_DURATION = 100.0        # Seconds (2m 15s) cooling & heating pumps run during initial startup
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
-PUMP_REFILL_DURATION = 70.0          # Seconds (1m 30s) refill pump runs after 50s valve open
+PUMP_REFILL_DURATION = 75.0          # Seconds (1m 30s) refill pump runs after 50s valve open
 VALVE_90_PUMP_INTERVAL = 480.0       # Seconds (8m) valves stay at 90% closed before topping up tanks
 VALVE_90_PUMP_RUN_DURATION = 90.0    # Seconds (1.5m) heating & cooling pumps run during 90%-closed top-up
 HEATING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
@@ -58,8 +58,8 @@ HEAT_VALVE_STEP_AMOUNT = 118
 HEAT_VALVE_STEPS = 118
 HEAT_VALVE_OPEN_TO_90_STEPS = 102
 HEAT_VALVE_90_FROM_OPEN_TO_CLOSED_STEPS = 16
-HEAT_VALVE_CLOSED_TO_90_STEPS = 25
-HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS = 91
+HEAT_VALVE_CLOSED_TO_90_STEPS = 27
+HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS = 89
 HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS = 102
 HEAT_VALVE_90_FROM_CLOSED_TO_CLOSED_STEPS = 25
 
@@ -365,45 +365,38 @@ def setDummyMixer(active: bool):
     mixingFanActive = active
     print(f"[DUMMY] mixer motor -> {'ON' if active else 'OFF'}")
 
+def _emit_thermal_status_update():
+    """Broadcast live heater/cooler ON/OFF state to connected Socket.IO clients if available."""
+    try:
+        from app import socketio
+        if socketio:
+            socketio.emit("thermal_status_updated", get_thermal_indicator_state())
+    except Exception:
+        pass
+
+
 def _setDummyHeaterRelay(active: bool):
     global heaterActive
-    heaterActive = active
-    print(f"[DUMMY] heater relay -> {'ON' if active else 'OFF'}")
+    prev = heaterActive
+    heaterActive = bool(active)
+    print(f"[DUMMY] heater relay -> {'ON' if heaterActive else 'OFF'}")
+    if heaterActive != prev:
+        _emit_thermal_status_update()
 
 _set_heater_relay = _setDummyHeaterRelay
 
 def _update_mixer_state():
+    """Ensure the mixer remains always enabled during normal operation (no shutoff timer)."""
     global _mixer_timer
     with _mixer_lock:
-        temp_system_active = (
-            coolingSystemActive
-            or heatingSystemActive
-            or _heating_disabled_by_mixing
-            or _cooling_disabled_by_mixing
-        )
-        if temp_system_active:
-            if _mixer_timer is not None:
+        if _mixer_timer is not None:
+            try:
                 _mixer_timer.cancel()
-                _mixer_timer = None
-            if not mixerActive:
-                mixer(True)
-        else:
-            if mixerActive and _mixer_timer is None:
-                def _delayed_mixer_off():
-                    global _mixer_timer
-                    with _mixer_lock:
-                        _mixer_timer = None
-                        if not (
-                            coolingSystemActive
-                            or heatingSystemActive
-                            or _heating_disabled_by_mixing
-                            or _cooling_disabled_by_mixing
-                        ):
-                            mixer(False)
-                _mixer_timer = threading.Timer(MIXER_SHUTDOWN_DELAY, _delayed_mixer_off)
-                _mixer_timer.daemon = True
-                _mixer_timer.start()
-                print(f"[CONTROL] Cooling/heating disabled - mixer will turn OFF in {MIXER_SHUTDOWN_DELAY}s")
+            except Exception:
+                pass
+            _mixer_timer = None
+        if not maintenanceModeActive and not mixerActive:
+            mixer(True)
 
 def setDummyHeatingPump(active: bool):
     global heatingPumpActive
@@ -781,10 +774,13 @@ setMixer = setRpiMixer
 
 def _setRpiHeaterRelay(active: bool):
     global heaterActive
-    heaterActive = active
-    print(f"[RPI] heater relay -> {'ON' if active else 'OFF'}")
+    prev = heaterActive
+    heaterActive = bool(active)
+    print(f"[RPI] heater relay -> {'ON' if heaterActive else 'OFF'}")
     if isRpiPresent and GPIO is not None:
-        GPIO.output(heatingSystemPin, GPIO.HIGH if active else GPIO.LOW)
+        GPIO.output(heatingSystemPin, GPIO.HIGH if heaterActive else GPIO.LOW)
+    if heaterActive != prev:
+        _emit_thermal_status_update()
 
 def setRpiMainValve(isOpen: bool):
     global mainValveOpen
@@ -1114,6 +1110,7 @@ setHeatingValve = setRpiHeatingValve
 def _set_peltiers_relay(active: bool):
     """Directly control all 8 cooling peltier module relays (Active-LOW: LOW=ON, HIGH=OFF)."""
     global peltiersActive
+    prev = peltiersActive
     peltiersActive = bool(active)
     if isRpiPresent and GPIO is not None:
         print(f"[RPI] cooling peltiers (8 modules) -> {'ON' if peltiersActive else 'OFF'}")
@@ -1121,6 +1118,8 @@ def _set_peltiers_relay(active: bool):
             GPIO.output(pin, GPIO.LOW if peltiersActive else GPIO.HIGH)
     else:
         print(f"[DUMMY] cooling peltiers (8 modules) -> {'ON' if peltiersActive else 'OFF'}")
+    if peltiersActive != prev:
+        _emit_thermal_status_update()
 
 
 # Temperature
@@ -1779,8 +1778,8 @@ def applyHeatingTankControl(
 
     target = float(heatingTankSetpoint)
 
-    if heating_tank_temp is None:
-        # Safety: if heating tank sensor cannot be read, reset counters and keep heater OFF
+    if heating_tank_temp is None or abs(float(heating_tank_temp) - 85.0) < 0.01:
+        # Safety: if heating tank sensor cannot be read or returns 85.0C power-on reset, reset counters and keep heater OFF
         _heating_tank_consecutive_low = 0
         _heating_tank_consecutive_at_or_above = 0
         _heating_tank_consecutive_optimal = 0
@@ -1919,6 +1918,10 @@ def applyTemperatureControl(
     if maintenanceModeActive:
         return
 
+    # Mixer is always enabled during normal operation
+    if not mixerActive:
+        mixer(True)
+
     if startupPhase == STARTUP_PHASE_PRIMING:
         # Never activate cooling/heating systems or open valves while initial startup priming pumps are running
         _temp_consecutive_high = 0
@@ -1929,10 +1932,18 @@ def applyTemperatureControl(
             _set_peltiers_relay(False)
         return
 
+    if temperature is None or abs(float(temperature) - 85.0) < 0.01:
+        _temp_consecutive_high = 0
+        _temp_consecutive_low = 0
+        print("[CONTROL] Main tank temperature sensor not detected or invalid (85.0C) - skipping temperature adjustment")
+        return
+
     high = round(setpoint + tolerance, 4)
     low  = round(setpoint - tolerance, 4)
 
     # Resolve secondary temperature if provided
+    if secondary_temp is not None and abs(float(secondary_temp) - 85.0) < 0.01:
+        secondary_temp = None
     if secondary_temp is None:
         secondary_temp = read_secondary_temp_sensor()
     if secondary_temp is None:
@@ -2221,6 +2232,10 @@ def begin_initial_startup(app=None):
         heatingSystem(False)
         coolingSystem(False)
 
+        # Ensure mixer is always enabled during normal operation
+        if not mixerActive:
+            mixer(True)
+
         # Ensure both heating and cooling valves are fully closed during priming & heating tank warmup
         setHeatingValvePosition(0)
         setCoolingValvePosition(0)
@@ -2268,6 +2283,10 @@ def run_automated_control_cycle(
 
     if maintenanceModeActive:
         return
+
+    # Ensure mixer remains always enabled throughout normal operation
+    if not mixerActive:
+        mixer(True)
 
     if startupPhase == STARTUP_PHASE_PRIMING:
         # Keep all temperature systems (heater & peltier cooler) strictly OFF while initial refill pumps are running
@@ -2344,9 +2363,11 @@ def run_automated_control_cycle(
     # Normal automated operation (STARTUP_PHASE_RUNNING or STARTUP_PHASE_IDLE)
     if _peltiers_always_on and not peltiersActive:
         _set_peltiers_relay(True)
-    applyTemperatureControl(temperature, temp_setpoint, secondary_temp=secondary_temp)
+    if temperature is not None and temp_setpoint is not None:
+        applyTemperatureControl(temperature, temp_setpoint, secondary_temp=secondary_temp)
     applyHeatingTankControl(heating_tank_temp, heating_tank_setpoint)
-    applyDissolvedOxygenControl(do_level, do_setpoint)
+    if do_level is not None and do_setpoint is not None:
+        applyDissolvedOxygenControl(do_level, do_setpoint)
 
 
 def applyDissolvedOxygenControl(do_level: float, setpoint: float, tolerance: float = DO_TOLERANCE):
@@ -2366,6 +2387,9 @@ def applyDissolvedOxygenControl(do_level: float, setpoint: float, tolerance: flo
     global _last_do_trig_time
 
     if maintenanceModeActive:
+        return
+
+    if do_level is None or setpoint is None:
         return
 
     high = round(setpoint + tolerance, 4)
@@ -2515,23 +2539,66 @@ def _parse_ds18b20(device_file: str, label: str):
     return None
 
 
+def _refresh_ds18b20_device_file(role: str):
+    """Re-check Linux 1-Wire sysfs path on RPi if a DS18B20 sensor was not present at startup."""
+    global _temp_device_file, _temp_secondary_device_file, _temp_heating_device_file
+    if not isRpiPresent:
+        return None
+    import os as _os
+    import glob as _glob
+    base_dir = "/sys/bus/w1/devices/"
+    main_id = "28-000000b197bd"
+    mixing_id = "28-000000b260f4"
+    heating_id = _os.environ.get("HEATING_TANK_DEVICE_ID", "").strip() or "28-7cf4d4452c40"
+    if role == "main":
+        path = base_dir + main_id + "/w1_slave"
+        if _os.path.exists(path):
+            _temp_device_file = path
+        return _temp_device_file
+    if role == "secondary":
+        path = base_dir + mixing_id + "/w1_slave"
+        if _os.path.exists(path):
+            _temp_secondary_device_file = path
+        return _temp_secondary_device_file
+    if role == "heating":
+        path = base_dir + heating_id + "/w1_slave"
+        if heating_id and _os.path.exists(path):
+            _temp_heating_device_file = path
+            return _temp_heating_device_file
+        discovered = sorted(_glob.glob(base_dir + "28-*"))
+        extra = [
+            d + "/w1_slave"
+            for d in discovered
+            if _os.path.basename(d) not in (main_id, mixing_id)
+            and _os.path.exists(d + "/w1_slave")
+        ]
+        if extra:
+            _temp_heating_device_file = extra[0]
+        return _temp_heating_device_file
+    return None
+
+
 def read_temp_sensor():
     """
     Read temperature (C) from the DS18B20 1-Wire sensor.
     Returns a float on RPi when the sensor is present and valid,
-    or None otherwise (then use simulated value). Rejects invalid 85.0C reading.
+    or None otherwise. Rejects invalid 85.0C reading.
     """
-    if not isRpiPresent or _temp_device_file is None:
+    if not isRpiPresent:
         print("[DUMMY] Main Tank temperature sensor read - using simulated value")
         return None
+    device_file = _temp_device_file or _refresh_ds18b20_device_file("main")
+    if device_file is None:
+        print("[RPI] Main Tank DS18B20 sensor not detected")
+        return None
     try:
-        val = _parse_ds18b20(_temp_device_file, "primary")
+        val = _parse_ds18b20(device_file, "primary")
         if val is not None and abs(val - 85.0) < 0.01:
             print("[RPI] Main Tank DS18B20 rejected invalid 85.0C reading")
             return None
         return val
     except Exception as e:
-        print(f"[RPI] Main Tank DS18B20 read failed ({e}) - using simulated value")
+        print(f"[RPI] Main Tank DS18B20 read failed ({e})")
         return None
 
 
@@ -2539,19 +2606,23 @@ def read_secondary_temp_sensor():
     """
     Read temperature (C) from the Mixing tank DS18B20 1-Wire sensor.
     Returns a float on RPi when the sensor is present and valid,
-    or None otherwise (then use simulated value). Rejects invalid 85.0C reading.
+    or None otherwise. Rejects invalid 85.0C reading.
     """
-    if not isRpiPresent or _temp_secondary_device_file is None:
+    if not isRpiPresent:
         print("[DUMMY] Mixing tank temperature sensor read - using simulated value")
         return None
+    device_file = _temp_secondary_device_file or _refresh_ds18b20_device_file("secondary")
+    if device_file is None:
+        print("[RPI] Mixing tank DS18B20 sensor not detected")
+        return None
     try:
-        val = _parse_ds18b20(_temp_secondary_device_file, "secondary")
+        val = _parse_ds18b20(device_file, "secondary")
         if val is not None and abs(val - 85.0) < 0.01:
             print("[RPI] Mixing tank DS18B20 rejected invalid 85.0C reading")
             return None
         return val
     except Exception as e:
-        print(f"[RPI] Mixing tank DS18B20 read failed ({e}) - using simulated value")
+        print(f"[RPI] Mixing tank DS18B20 read failed ({e})")
         return None
 
 
@@ -2559,19 +2630,23 @@ def read_heating_tank_temp_sensor():
     """
     Read temperature (C) from the Heating tank DS18B20 1-Wire sensor.
     Returns a float on RPi when the sensor is present and valid,
-    or None otherwise (then use simulated value). Rejects invalid 85.0C reading.
+    or None otherwise. Rejects invalid 85.0C reading.
     """
-    if not isRpiPresent or _temp_heating_device_file is None:
+    if not isRpiPresent:
         print("[DUMMY] Heating tank temperature sensor read - using simulated value")
         return None
+    device_file = _temp_heating_device_file or _refresh_ds18b20_device_file("heating")
+    if device_file is None:
+        print("[RPI] Heating tank DS18B20 sensor not detected")
+        return None
     try:
-        val = _parse_ds18b20(_temp_heating_device_file, "heating_tank")
+        val = _parse_ds18b20(device_file, "heating_tank")
         if val is not None and abs(val - 85.0) < 0.01:
             print("[RPI] Heating tank DS18B20 rejected invalid 85.0C reading")
             return None
         return val
     except Exception as e:
-        print(f"[RPI] Heating tank DS18B20 read failed ({e}) - using simulated value")
+        print(f"[RPI] Heating tank DS18B20 read failed ({e})")
         return None
 
 
@@ -2580,6 +2655,9 @@ def read_heating_tank_temp_sensor():
 # ---------------------------------------------------------------------------
 
 maintenanceModeActive: bool = False
+_startup_maintenance_pending: bool = False
+_startup_app_ref = None
+_system_startup_initialized: bool = False
 _maintenance_lock = threading.RLock()
 _maintenance_snapshot = None
 _maintenance_valve_origins = {
@@ -2659,6 +2737,57 @@ def is_maintenance_mode() -> bool:
     return bool(maintenanceModeActive)
 
 
+def is_startup_maintenance_pending() -> bool:
+    """Return True if the system is still waiting to exit initial startup maintenance mode."""
+    return bool(maintenanceModeActive and _startup_maintenance_pending)
+
+
+def get_thermal_indicator_state() -> dict:
+    """Return current live ON/OFF status for the heater and peltier coolers."""
+    with _maintenance_lock:
+        if maintenanceModeActive:
+            return {
+                "heater_on": bool(_maintenance_components.get("heater", False)),
+                "cooler_on": bool(_maintenance_components.get("peltiers", False)),
+            }
+        return {
+            "heater_on": bool(heaterActive),
+            "cooler_on": bool(peltiersActive or coolingSystemActive),
+        }
+
+
+def begin_startup_maintenance_mode(app=None) -> dict:
+    """
+    Place the system in initial maintenance mode on boot so the maintenance modal is
+    displayed first. Normal startup operation (priming, automated control, always-on mixer)
+    begins once the user presses 'Return to Normal Mode' (exit_maintenance_mode).
+    """
+    global _startup_maintenance_pending, _startup_app_ref
+    with _maintenance_lock:
+        if app is not None:
+            _startup_app_ref = app
+        _startup_maintenance_pending = True
+        return enter_maintenance_mode()
+
+
+def initialize_system_for_startup(app=None) -> dict:
+    """
+    Idempotently initialize hardware motor/LED states and enter initial startup
+    maintenance mode when the main system starts.
+    """
+    global _system_startup_initialized
+    with _maintenance_lock:
+        if _system_startup_initialized:
+            return get_maintenance_state()
+        initializeBleedValveMotor(app)
+        initializeValveMotorStates(app)
+        initializeLed(app)
+        mainValve(True)
+        state = begin_startup_maintenance_mode(app)
+        _system_startup_initialized = True
+        return state
+
+
 def _current_normal_component_states() -> dict:
     """Read the current normal-mode hardware states for all maintenance-controllable components."""
     _sync_valve_position_from_legacy_flag("heating")
@@ -2692,6 +2821,7 @@ def get_maintenance_state() -> dict:
         )
         return {
             "active": bool(maintenanceModeActive),
+            "startup_maintenance": bool(maintenanceModeActive and _startup_maintenance_pending),
             "components": components,
         }
 
@@ -3035,6 +3165,17 @@ def exit_maintenance_mode() -> dict:
         maintenanceModeActive = False
         _maintenance_snapshot = None
 
+        global _startup_maintenance_pending, _startup_app_ref
+        should_begin_startup = bool(_startup_maintenance_pending)
+        startup_app = _startup_app_ref
+        if should_begin_startup:
+            _startup_maintenance_pending = False
+            _startup_app_ref = None
+            begin_initial_startup(startup_app)
+            print("[MAINTENANCE] Exited initial startup maintenance mode - starting usual normal operation")
+            _emit_thermal_status_update()
+            return get_maintenance_state()
+
         # 8. Resume any paused startup priming, valve/refill, or 90%-closed top-up timers
         with _pump_lock:
             if startupPhase == STARTUP_PHASE_PRIMING and paused_priming is not None:
@@ -3063,6 +3204,7 @@ def exit_maintenance_mode() -> dict:
                 _ensure_valve_90_pump_cycle(wait_duration=max(0.01, float(paused_90_wait_rem)))
 
         print("[MAINTENANCE] Exited maintenance mode - all component states reverted to normal operation")
+        _emit_thermal_status_update()
         return get_maintenance_state()
 
 
@@ -3099,8 +3241,10 @@ def set_maintenance_component(component: str, state) -> dict:
         desired = bool(state)
         if component == "heater":
             _apply_maintenance_heater(desired)
+            _emit_thermal_status_update()
         elif component == "peltiers":
             _apply_maintenance_peltiers(desired)
+            _emit_thermal_status_update()
         elif component == "aerator_valve_1":
             _apply_maintenance_aerator_valve(1, desired)
         elif component == "aerator_valve_2":
@@ -3125,10 +3269,14 @@ def cleanupGpio():
     Disable stepper motor driver (ENABLE pin HIGH), turn off heater relay,
     cancel mixer and water pump timers, turn off pumps and mixer, and cleanup GPIO pins on shutdown.
     """
-    global bleedValveDriverEnabled, _mixer_timer, heatingSystemActive, _heating_pump_cooldown_active
+    global bleedValveDriverEnabled, _mixer_timer, heatingSystemActive, coolingSystemActive, _heating_pump_cooldown_active
     global pigpio_pi, ledPwm, mosfet, maintenanceModeActive, _maintenance_snapshot
+    global _startup_maintenance_pending, _startup_app_ref, _system_startup_initialized
     global _peltiers_always_on, startupPhase, _active_temp_control_mode
     maintenanceModeActive = False
+    _startup_maintenance_pending = False
+    _startup_app_ref = None
+    _system_startup_initialized = False
     _maintenance_snapshot = None
     _peltiers_always_on = False
     startupPhase = STARTUP_PHASE_IDLE
@@ -3149,7 +3297,7 @@ def cleanupGpio():
 
     heatingPump(False)
     coolingPump(False)
-    coolingSystem(False)
+    coolingSystemActive = False
     _set_peltiers_relay(False)
     mixer(False)
     mainValve(False)

@@ -9,7 +9,7 @@ import urllib.request
 import webbrowser
 
 from app import create_app, socketio
-from app.api.piUtils import cleanupGpio
+from app.api.piUtils import cleanupGpio, initialize_system_for_startup
 from app.socketio_events import wait_for_client_connection
 
 app = create_app()
@@ -191,6 +191,7 @@ def start_browser_thread(url="http://localhost:5050"):
 
 
 if __name__ == "__main__":
+    initialize_system_for_startup(app)
     start_browser_thread("http://localhost:5050")
     try:
         socketio.run(app, host="0.0.0.0", port=5050, debug=True, use_reloader=False, allow_unsafe_werkzeug=True)

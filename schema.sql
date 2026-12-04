@@ -11,10 +11,10 @@ CREATE TABLE IF NOT EXISTS sensor_readings (
 CREATE TABLE IF NOT EXISTS raw_sensor_readings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,
-    temperature REAL NOT NULL,           -- Raw DS18B20 digital temperature (°C)
-    dissolved_oxygen REAL NOT NULL,      -- Raw ADS1115 analog voltage (V)
-    salinity REAL NOT NULL,              -- Raw ADS1115 analog voltage (V)
-    ph REAL NOT NULL,                    -- Raw ADS1115 analog voltage (V)
+    temperature REAL,                    -- Raw DS18B20 digital temperature (°C), NULL when not detected
+    dissolved_oxygen REAL,               -- Raw ADS1115 analog voltage (V), NULL when not detected
+    salinity REAL,                       -- Raw ADS1115 analog voltage (V), NULL when not detected
+    ph REAL,                             -- Raw ADS1115 analog voltage (V), NULL when not detected
     mixing_temperature REAL,             -- Raw DS18B20 secondary digital temperature (°C)
     heating_tank_temperature REAL        -- Raw DS18B20 heating tank digital temperature (°C)
 );

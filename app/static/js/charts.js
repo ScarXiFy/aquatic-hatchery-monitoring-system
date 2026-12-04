@@ -225,8 +225,13 @@
     return sampled.map((r) => {
       const point = { timestamp: r.timestamp, label: timeLabel(r.timestamp) };
       Object.keys(metrics).forEach((m) => {
-        const v = Number(r[m]);
-        point[m] = Number.isNaN(v) ? null : v;
+        const raw = r[m];
+        if (raw === null || raw === undefined || raw === "" || raw === "N/A") {
+          point[m] = null;
+        } else {
+          const v = Number(raw);
+          point[m] = Number.isNaN(v) ? null : v;
+        }
       });
       return point;
     });
@@ -251,8 +256,11 @@
       const bucket = dayBuckets.get(key);
       bucket.timestamp = reading.timestamp;
       Object.keys(metrics).forEach((m) => {
-        const v = Number(reading[m]);
-        if (!Number.isNaN(v)) bucket.values[m].push(v);
+        const raw = reading[m];
+        if (raw !== null && raw !== undefined && raw !== "" && raw !== "N/A") {
+          const v = Number(raw);
+          if (!Number.isNaN(v)) bucket.values[m].push(v);
+        }
       });
     });
 
