@@ -9,7 +9,7 @@ MIXER_SHUTDOWN_DELAY = 10.0          # Run-on time in seconds for mixer after co
 STARTUP_PUMP_DURATION = 100.0        # Seconds (2m 15s) cooling & heating pumps run during initial startup
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
 PUMP_REFILL_DURATION = 75.0          # Seconds (1m 30s) refill pump runs after 50s valve open
-VALVE_90_PUMP_INTERVAL = 480.0       # Seconds (8m) valves stay at 90% closed before topping up tanks
+VALVE_90_PUMP_INTERVAL = 380.0       # Seconds (8m) valves stay at 90% closed before topping up tanks
 VALVE_90_PUMP_RUN_DURATION = 90.0    # Seconds (1.5m) heating & cooling pumps run during 90%-closed top-up
 HEATING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
 HEATING_PUMP_RUN_DURATION = PUMP_REFILL_DURATION
@@ -819,7 +819,7 @@ def _step_valve_motor(enable_pin: int, dir_pin: int, pul_pin: int, direction, st
         try:
             GPIO.output(enable_pin, MOTOR_ENABLE)
             GPIO.output(dir_pin, direction)
-            time.sleep(0.0001)
+            time.sleep(0.005)
             for _ in range(steps):
                 GPIO.output(pul_pin, GPIO.HIGH)
                 time.sleep(VALVE_STEP_DELAY)
@@ -1455,7 +1455,7 @@ def setDoBleedValveMotor(target_percent: float):
             GPIO.output(bleedValveEnablePin, GPIO.LOW)
             bleedValveDriverEnabled = True
             GPIO.output(bleedValveDirPin, direction)
-            time.sleep(0.0001)
+            time.sleep(0.005)
             for _ in range(total_steps):
                 GPIO.output(bleedValveStepPin, GPIO.HIGH)
                 time.sleep(STEP_DELAY)
@@ -2715,7 +2715,7 @@ def _step_bleed_valve_motor(direction, total_steps: int):
             GPIO.output(bleedValveEnablePin, GPIO.LOW)
             bleedValveDriverEnabled = True
             GPIO.output(bleedValveDirPin, direction)
-            time.sleep(0.0001)
+            time.sleep(0.005)
             for _ in range(total_steps):
                 GPIO.output(bleedValveStepPin, GPIO.HIGH)
                 time.sleep(STEP_DELAY)
