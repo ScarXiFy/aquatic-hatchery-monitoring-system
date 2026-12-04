@@ -74,6 +74,7 @@ COOL_VALVE_90_FROM_CLOSED_TO_CLOSED_STEPS = 24
 
 WATER_VALVE_POSITIONS = (0, 90, 100)  # 0=fully closed, 90=90% closed (small opening), 100=fully open
 VALVE_STEP_DELAY = 0.001
+VALVE_MULTI_STAGE_DELAY = 1.0  # Seconds to stop after fully opening before closing when closing from 90%
 
 # Water source valve pin
 sourceValvePin = 8
@@ -900,28 +901,11 @@ def _sync_valve_position_from_legacy_flag(valve: str):
 
 def _compute_water_valve_move(valve: str, current_pos: int, target_pos: int, origin_90: str = None):
     """
-    Compute (direction, steps, new_origin_90) for moving a heating or cooling stepper valve
-    between positions {0 (closed), 90 (90% closed), 100 (fully open)}.
+    Compute a single (direction, steps, new_origin_90) step move for a heating or cooling
+    stepper valve between positions {0 (closed), 90 (90% closed), 100 (fully open)}.
 
-    Heating valve step map:
-      - 100 -> 0   : 118 (close)
-      - 0   -> 100 : 118 (open)
-      - 100 -> 90  : 102 (close), origin="open"
-      - 90 (from open)   -> 0   : 16 (close)
-      - 90 (from open)   -> 100 : 102 (open)
-      - 0   -> 90  : 25 (open), origin="closed"
-      - 90 (from closed) -> 100 : 91 (open)
-      - 90 (from closed) -> 0   : 25 (close)
-
-    Cooling valve step map:
-      - 100 -> 0   : 114 (close)
-      - 0   -> 100 : 114 (open)
-      - 100 -> 90  : 102 (close), origin="open"
-      - 90 (from open)   -> 0   : 12 (close)
-      - 90 (from open)   -> 100 : 102 (open)
-      - 0   -> 90  : 22 (open), origin="closed"
-      - 90 (from closed) -> 100 : 92 (open)
-      - 90 (from closed) -> 0   : 22 (close)
+    Note: Multi-stage transitions (specifically 90% closed -> fully closed, which opens
+    fully to 100% first and then closes fully to 0%) are expanded by `_compute_water_valve_moves`.
     """
     if current_pos == target_pos:
         return None, 0, origin_90
@@ -969,6 +953,32 @@ def _compute_water_valve_move(valve: str, current_pos: int, target_pos: int, ori
     raise ValueError(f"Unsupported transition {current_pos} -> {target_pos}")
 
 
+def _compute_water_valve_moves(valve: str, current_pos: int, target_pos: int, origin_90: str = None):
+    """
+    Compute the ordered sequence of stepper moves [(from_pos, to_pos, direction, steps), ...]
+    and final 90%-origin for moving a heating or cooling stepper valve between
+    positions {0 (closed), 90 (90% closed), 100 (fully open)}.
+
+    When transitioning from 90% closed to fully closed (90 -> 0), the valve is first opened
+    fully (90 -> 100) and then closed fully (100 -> 0) to ensure it closes completely.
+    """
+    if current_pos == target_pos:
+        return [], origin_90
+
+    if current_pos == 90 and target_pos == 0:
+        open_dir, open_steps, _ = _compute_water_valve_move(valve, 90, 100, origin_90)
+        close_dir, close_steps, new_origin = _compute_water_valve_move(valve, 100, 0, None)
+        return [
+            (90, 100, open_dir, open_steps),
+            (100, 0, close_dir, close_steps),
+        ], new_origin
+
+    direction, steps, new_origin = _compute_water_valve_move(valve, current_pos, target_pos, origin_90)
+    if steps == 0:
+        return [], new_origin
+    return [(current_pos, target_pos, direction, steps)], new_origin
+
+
 def _water_valve_label(pos: int) -> str:
     if pos == 100:
         return "OPEN (100%)"
@@ -981,22 +991,25 @@ def setRpiCoolingValvePosition(target_position: int):
     global coolingValveOpen, coolingValvePosition, coolingValve90Origin, _last_synced_cooling_valve_open
     target_pos = _validate_water_valve_position(target_position)
     _sync_valve_position_from_legacy_flag("cooling")
-    direction, steps, new_origin = _compute_water_valve_move(
+    moves, new_origin = _compute_water_valve_moves(
         "cooling", coolingValvePosition, target_pos, coolingValve90Origin
     )
-    if steps == 0:
+    if not moves:
         return
-    action_str = f"OPENING (dir={COOL_VALVE_OPEN_DIR})" if direction == COOL_VALVE_OPEN_DIR else f"CLOSING (dir={COOL_VALVE_CLOSE_DIR})"
-    print(
-        f"[RPI] cooling valve stepper -> {action_str} {steps} steps "
-        f"({_water_valve_label(coolingValvePosition)} -> {_water_valve_label(target_pos)})"
-    )
-    if isRpiPresent and GPIO is not None:
-        _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, steps)
-    coolingValvePosition = target_pos
-    coolingValve90Origin = new_origin
-    coolingValveOpen = (target_pos == 100)
-    _last_synced_cooling_valve_open = coolingValveOpen
+    for idx, (from_pos, to_pos, direction, steps) in enumerate(moves):
+        action_str = f"OPENING (dir={COOL_VALVE_OPEN_DIR})" if direction == COOL_VALVE_OPEN_DIR else f"CLOSING (dir={COOL_VALVE_CLOSE_DIR})"
+        print(
+            f"[RPI] cooling valve stepper -> {action_str} {steps} steps "
+            f"({_water_valve_label(from_pos)} -> {_water_valve_label(to_pos)})"
+        )
+        if isRpiPresent and GPIO is not None:
+            _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, steps)
+        coolingValvePosition = to_pos
+        coolingValve90Origin = new_origin if to_pos == target_pos else None
+        coolingValveOpen = (to_pos == 100)
+        _last_synced_cooling_valve_open = coolingValveOpen
+        if idx < len(moves) - 1 and isRpiPresent and GPIO is not None and VALVE_MULTI_STAGE_DELAY > 0:
+            time.sleep(VALVE_MULTI_STAGE_DELAY)
     try:
         from app.models import save_motor_state
         save_motor_state("cooling_valve", _encode_water_valve_db_state(coolingValvePosition, coolingValve90Origin))
@@ -1008,26 +1021,26 @@ def setDummyCoolingValvePosition(target_position: int):
     global coolingValveOpen, coolingValvePosition, coolingValve90Origin, _last_synced_cooling_valve_open
     target_pos = _validate_water_valve_position(target_position)
     _sync_valve_position_from_legacy_flag("cooling")
-    direction, steps, new_origin = _compute_water_valve_move(
+    moves, new_origin = _compute_water_valve_moves(
         "cooling", coolingValvePosition, target_pos, coolingValve90Origin
     )
-    if steps == 0:
+    if not moves:
         return
-    prev_pos = coolingValvePosition
-    coolingValvePosition = target_pos
-    coolingValve90Origin = new_origin
-    coolingValveOpen = (target_pos == 100)
-    _last_synced_cooling_valve_open = coolingValveOpen
+    for from_pos, to_pos, direction, steps in moves:
+        coolingValvePosition = to_pos
+        coolingValve90Origin = new_origin if to_pos == target_pos else None
+        coolingValveOpen = (to_pos == 100)
+        _last_synced_cooling_valve_open = coolingValveOpen
+        dir_str = f"dir={direction}"
+        print(
+            f"[DUMMY] cooling valve stepper -> {_water_valve_label(from_pos)} -> "
+            f"{_water_valve_label(to_pos)} ({dir_str}, {steps} steps)"
+        )
     try:
         from app.models import save_motor_state
         save_motor_state("cooling_valve", _encode_water_valve_db_state(coolingValvePosition, coolingValve90Origin))
     except Exception:
         pass
-    dir_str = f"dir={direction}"
-    print(
-        f"[DUMMY] cooling valve stepper -> {_water_valve_label(prev_pos)} -> "
-        f"{_water_valve_label(target_pos)} ({dir_str}, {steps} steps)"
-    )
 
 
 def setCoolingValvePosition(target_position: int):
@@ -1046,22 +1059,25 @@ def setRpiHeatingValvePosition(target_position: int):
     global heatingValveOpen, heatingValvePosition, heatingValve90Origin, _last_synced_heating_valve_open
     target_pos = _validate_water_valve_position(target_position)
     _sync_valve_position_from_legacy_flag("heating")
-    direction, steps, new_origin = _compute_water_valve_move(
+    moves, new_origin = _compute_water_valve_moves(
         "heating", heatingValvePosition, target_pos, heatingValve90Origin
     )
-    if steps == 0:
+    if not moves:
         return
-    action_str = f"OPENING (dir={HEAT_VALVE_OPEN_DIR})" if direction == HEAT_VALVE_OPEN_DIR else f"CLOSING (dir={HEAT_VALVE_CLOSE_DIR})"
-    print(
-        f"[RPI] heating valve stepper -> {action_str} {steps} steps "
-        f"({_water_valve_label(heatingValvePosition)} -> {_water_valve_label(target_pos)})"
-    )
-    if isRpiPresent and GPIO is not None:
-        _step_valve_motor(heatValveEnablePin, heatValveDirPin, heatValvePulPin, direction, steps)
-    heatingValvePosition = target_pos
-    heatingValve90Origin = new_origin
-    heatingValveOpen = (target_pos == 100)
-    _last_synced_heating_valve_open = heatingValveOpen
+    for idx, (from_pos, to_pos, direction, steps) in enumerate(moves):
+        action_str = f"OPENING (dir={HEAT_VALVE_OPEN_DIR})" if direction == HEAT_VALVE_OPEN_DIR else f"CLOSING (dir={HEAT_VALVE_CLOSE_DIR})"
+        print(
+            f"[RPI] heating valve stepper -> {action_str} {steps} steps "
+            f"({_water_valve_label(from_pos)} -> {_water_valve_label(to_pos)})"
+        )
+        if isRpiPresent and GPIO is not None:
+            _step_valve_motor(heatValveEnablePin, heatValveDirPin, heatValvePulPin, direction, steps)
+        heatingValvePosition = to_pos
+        heatingValve90Origin = new_origin if to_pos == target_pos else None
+        heatingValveOpen = (to_pos == 100)
+        _last_synced_heating_valve_open = heatingValveOpen
+        if idx < len(moves) - 1 and isRpiPresent and GPIO is not None and VALVE_MULTI_STAGE_DELAY > 0:
+            time.sleep(VALVE_MULTI_STAGE_DELAY)
     try:
         from app.models import save_motor_state
         save_motor_state("heating_valve", _encode_water_valve_db_state(heatingValvePosition, heatingValve90Origin))
@@ -1073,26 +1089,26 @@ def setDummyHeatingValvePosition(target_position: int):
     global heatingValveOpen, heatingValvePosition, heatingValve90Origin, _last_synced_heating_valve_open
     target_pos = _validate_water_valve_position(target_position)
     _sync_valve_position_from_legacy_flag("heating")
-    direction, steps, new_origin = _compute_water_valve_move(
+    moves, new_origin = _compute_water_valve_moves(
         "heating", heatingValvePosition, target_pos, heatingValve90Origin
     )
-    if steps == 0:
+    if not moves:
         return
-    prev_pos = heatingValvePosition
-    heatingValvePosition = target_pos
-    heatingValve90Origin = new_origin
-    heatingValveOpen = (target_pos == 100)
-    _last_synced_heating_valve_open = heatingValveOpen
+    for from_pos, to_pos, direction, steps in moves:
+        heatingValvePosition = to_pos
+        heatingValve90Origin = new_origin if to_pos == target_pos else None
+        heatingValveOpen = (to_pos == 100)
+        _last_synced_heating_valve_open = heatingValveOpen
+        dir_str = f"dir={direction}"
+        print(
+            f"[DUMMY] heating valve stepper -> {_water_valve_label(from_pos)} -> "
+            f"{_water_valve_label(to_pos)} ({dir_str}, {steps} steps)"
+        )
     try:
         from app.models import save_motor_state
         save_motor_state("heating_valve", _encode_water_valve_db_state(heatingValvePosition, heatingValve90Origin))
     except Exception:
         pass
-    dir_str = f"dir={direction}"
-    print(
-        f"[DUMMY] heating valve stepper -> {_water_valve_label(prev_pos)} -> "
-        f"{_water_valve_label(target_pos)} ({dir_str}, {steps} steps)"
-    )
 
 
 def setHeatingValvePosition(target_position: int):
@@ -2840,24 +2856,27 @@ def _apply_maintenance_heating_valve(target_percent):
     target_pos = _validate_water_valve_position(target_percent)
     current_pos = int(_maintenance_components.get("heating_valve", 0))
     origin_90 = _maintenance_valve_origins.get("heating_valve")
-    direction, steps, new_origin = _compute_water_valve_move("heating", current_pos, target_pos, origin_90)
-    if steps == 0:
+    moves, new_origin = _compute_water_valve_moves("heating", current_pos, target_pos, origin_90)
+    if not moves:
         _maintenance_components["heating_valve"] = target_pos
         return
-    action_str = f"OPEN (dir={HEAT_VALVE_OPEN_DIR})" if direction == HEAT_VALVE_OPEN_DIR else f"CLOSE (dir={HEAT_VALVE_CLOSE_DIR})"
-    if isRpiPresent and GPIO is not None:
-        print(
-            f"[MAINTENANCE][RPI] heating valve stepper -> {action_str} {steps} steps "
-            f"({_water_valve_label(current_pos)} -> {_water_valve_label(target_pos)})"
-        )
-        _step_valve_motor(heatValveEnablePin, heatValveDirPin, heatValvePulPin, direction, steps)
-    else:
-        print(
-            f"[MAINTENANCE][DUMMY] heating valve stepper -> {action_str} {steps} steps "
-            f"({_water_valve_label(current_pos)} -> {_water_valve_label(target_pos)})"
-        )
-    _maintenance_components["heating_valve"] = target_pos
-    _maintenance_valve_origins["heating_valve"] = new_origin
+    for idx, (from_pos, to_pos, direction, steps) in enumerate(moves):
+        action_str = f"OPEN (dir={HEAT_VALVE_OPEN_DIR})" if direction == HEAT_VALVE_OPEN_DIR else f"CLOSE (dir={HEAT_VALVE_CLOSE_DIR})"
+        if isRpiPresent and GPIO is not None:
+            print(
+                f"[MAINTENANCE][RPI] heating valve stepper -> {action_str} {steps} steps "
+                f"({_water_valve_label(from_pos)} -> {_water_valve_label(to_pos)})"
+            )
+            _step_valve_motor(heatValveEnablePin, heatValveDirPin, heatValvePulPin, direction, steps)
+        else:
+            print(
+                f"[MAINTENANCE][DUMMY] heating valve stepper -> {action_str} {steps} steps "
+                f"({_water_valve_label(from_pos)} -> {_water_valve_label(to_pos)})"
+            )
+        _maintenance_components["heating_valve"] = to_pos
+        _maintenance_valve_origins["heating_valve"] = new_origin if to_pos == target_pos else None
+        if idx < len(moves) - 1 and isRpiPresent and GPIO is not None and VALVE_MULTI_STAGE_DELAY > 0:
+            time.sleep(VALVE_MULTI_STAGE_DELAY)
     try:
         from app.models import save_motor_state
         save_motor_state("heating_valve", _encode_water_valve_db_state(target_pos, new_origin))
@@ -2869,24 +2888,27 @@ def _apply_maintenance_cooling_valve(target_percent):
     target_pos = _validate_water_valve_position(target_percent)
     current_pos = int(_maintenance_components.get("cooling_valve", 100))
     origin_90 = _maintenance_valve_origins.get("cooling_valve")
-    direction, steps, new_origin = _compute_water_valve_move("cooling", current_pos, target_pos, origin_90)
-    if steps == 0:
+    moves, new_origin = _compute_water_valve_moves("cooling", current_pos, target_pos, origin_90)
+    if not moves:
         _maintenance_components["cooling_valve"] = target_pos
         return
-    action_str = f"OPEN (dir={COOL_VALVE_OPEN_DIR})" if direction == COOL_VALVE_OPEN_DIR else f"CLOSE (dir={COOL_VALVE_CLOSE_DIR})"
-    if isRpiPresent and GPIO is not None:
-        print(
-            f"[MAINTENANCE][RPI] cooling valve stepper -> {action_str} {steps} steps "
-            f"({_water_valve_label(current_pos)} -> {_water_valve_label(target_pos)})"
-        )
-        _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, steps)
-    else:
-        print(
-            f"[MAINTENANCE][DUMMY] cooling valve stepper -> {action_str} {steps} steps "
-            f"({_water_valve_label(current_pos)} -> {_water_valve_label(target_pos)})"
-        )
-    _maintenance_components["cooling_valve"] = target_pos
-    _maintenance_valve_origins["cooling_valve"] = new_origin
+    for idx, (from_pos, to_pos, direction, steps) in enumerate(moves):
+        action_str = f"OPEN (dir={COOL_VALVE_OPEN_DIR})" if direction == COOL_VALVE_OPEN_DIR else f"CLOSE (dir={COOL_VALVE_CLOSE_DIR})"
+        if isRpiPresent and GPIO is not None:
+            print(
+                f"[MAINTENANCE][RPI] cooling valve stepper -> {action_str} {steps} steps "
+                f"({_water_valve_label(from_pos)} -> {_water_valve_label(to_pos)})"
+            )
+            _step_valve_motor(coolValveEnablePin, coolValveDirPin, coolValvePulPin, direction, steps)
+        else:
+            print(
+                f"[MAINTENANCE][DUMMY] cooling valve stepper -> {action_str} {steps} steps "
+                f"({_water_valve_label(from_pos)} -> {_water_valve_label(to_pos)})"
+            )
+        _maintenance_components["cooling_valve"] = to_pos
+        _maintenance_valve_origins["cooling_valve"] = new_origin if to_pos == target_pos else None
+        if idx < len(moves) - 1 and isRpiPresent and GPIO is not None and VALVE_MULTI_STAGE_DELAY > 0:
+            time.sleep(VALVE_MULTI_STAGE_DELAY)
     try:
         from app.models import save_motor_state
         save_motor_state("cooling_valve", _encode_water_valve_db_state(target_pos, new_origin))

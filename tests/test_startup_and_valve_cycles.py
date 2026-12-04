@@ -68,13 +68,13 @@ class TestStartupAndValveCycles(unittest.TestCase):
     def test_exact_heating_valve_step_counts_all_transitions(self):
         """
         Verify exact heating valve step counts:
-        - open <-> closed : 118
-        - open -> 90% closed : 102
-        - 90% closed (from open) -> closed : 16
-        - closed -> 90% closed : 25
-        - 90% closed (from closed) -> open : 91
-        - 90% closed (from open) -> open : 102
-        - 90% closed (from closed) -> closed : 25
+        - open <-> closed : HEAT_VALVE_STEP_AMOUNT (118)
+        - open -> 90% closed : HEAT_VALVE_OPEN_TO_90_STEPS (90)
+        - 90% closed (from open) -> closed : opens fully (90->100, 86) then closes fully (100->0, 118)
+        - closed -> 90% closed : HEAT_VALVE_CLOSED_TO_90_STEPS (32)
+        - 90% closed (from closed) -> open : HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS (86)
+        - 90% closed (from open) -> open : HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS (86)
+        - 90% closed (from closed) -> closed : opens fully (90->100, 86) then closes fully (100->0, 118)
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -85,71 +85,111 @@ class TestStartupAndValveCycles(unittest.TestCase):
         piUtils.heatingValve90Origin = None
         piUtils._last_synced_heating_valve_open = True
 
+        self.assertEqual(piUtils.VALVE_MULTI_STAGE_DELAY, 1.0)
+
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
-             patch.object(piUtils, "_step_valve_motor") as mock_step:
+             patch.object(piUtils, "_step_valve_motor") as mock_step, \
+             patch("app.api.piUtils.time.sleep") as mock_sleep:
 
-            # 100 -> 90 : 102 close (dir=1)
+            # 100 -> 90 : close (dir=1) - single stage, no inter-stage sleep
             piUtils.setHeatingValvePosition(90)
-            mock_step.assert_called_once_with(6, 13, 19, 1, 102)
+            mock_step.assert_called_once_with(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS)
+            mock_sleep.assert_not_called()
             self.assertEqual(piUtils.heatingValvePosition, 90)
             self.assertEqual(piUtils.heatingValve90Origin, "open")
 
-            # 90 (from open) -> 0 : 16 close (dir=1)
+            # 90 (from open) -> 0 : open fully (dir=0), stop 1.0s, then close fully (dir=1)
+            events = []
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            mock_step.side_effect = lambda *args: events.append(("step", args))
+            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
             piUtils.setHeatingValvePosition(0)
-            mock_step.assert_called_once_with(6, 13, 19, 1, 16)
+            self.assertEqual(
+                events,
+                [
+                    ("step", (6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)),
+                    ("sleep", 1.0),
+                    ("step", (6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT)),
+                ],
+            )
+            mock_step.side_effect = None
+            mock_sleep.side_effect = None
             self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertIsNone(piUtils.heatingValve90Origin)
 
-            # 0 -> 90 : 25 open (dir=0)
+            # 0 -> 90 : open (dir=0)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setHeatingValvePosition(90)
-            mock_step.assert_called_once_with(6, 13, 19, 0, 25)
+            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_CLOSED_TO_90_STEPS)
+            mock_sleep.assert_not_called()
             self.assertEqual(piUtils.heatingValvePosition, 90)
             self.assertEqual(piUtils.heatingValve90Origin, "closed")
 
-            # 90 (from closed) -> 100 : 91 open (dir=0)
+            # 90 (from closed) -> 100 : open (dir=0)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setHeatingValvePosition(100)
-            mock_step.assert_called_once_with(6, 13, 19, 0, 91)
+            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS)
+            mock_sleep.assert_not_called()
             self.assertEqual(piUtils.heatingValvePosition, 100)
 
             # Full travel 100 -> 0 -> 100 : 118 each
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setHeatingValvePosition(0)
-            mock_step.assert_called_once_with(6, 13, 19, 1, 118)
+            mock_step.assert_called_once_with(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT)
+            mock_sleep.assert_not_called()
 
+            mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            piUtils.setHeatingValvePosition(100)
+            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT)
+            mock_sleep.assert_not_called()
+
+            # Reversal: 100 -> 90 -> 100
+            mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            piUtils.setHeatingValvePosition(90)
+            mock_step.assert_called_once_with(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS)
             mock_step.reset_mock()
             piUtils.setHeatingValvePosition(100)
-            mock_step.assert_called_once_with(6, 13, 19, 0, 118)
+            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)
+            mock_sleep.assert_not_called()
 
-            # Reversal: 100 -> 90 (102 close) -> 100 (102 open)
-            mock_step.reset_mock()
-            piUtils.setHeatingValvePosition(90)
-            mock_step.assert_called_once_with(6, 13, 19, 1, 102)
-            mock_step.reset_mock()
-            piUtils.setHeatingValvePosition(100)
-            mock_step.assert_called_once_with(6, 13, 19, 0, 102)
-
-            # Reversal: 0 -> 90 (25 open) -> 0 (25 close)
+            # 0 -> 90 (from closed) -> 0 : opens fully (90->100), stops 1.0s, then closes fully (100->0)
             piUtils.setHeatingValvePosition(0)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setHeatingValvePosition(90)
-            mock_step.assert_called_once_with(6, 13, 19, 0, 25)
+            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_CLOSED_TO_90_STEPS)
+            mock_sleep.assert_not_called()
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setHeatingValvePosition(0)
-            mock_step.assert_called_once_with(6, 13, 19, 1, 25)
+            self.assertEqual(
+                mock_step.call_args_list,
+                [
+                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS),
+                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT),
+                ],
+            )
+            mock_sleep.assert_called_once_with(1.0)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertIsNone(piUtils.heatingValve90Origin)
 
     def test_exact_cooling_valve_step_counts_all_transitions(self):
         """
         Verify exact cooling valve step counts:
-        - open <-> closed : 114
-        - open -> 90% closed : 102
-        - 90% closed (from open) -> closed : 12
-        - closed -> 90% closed : 22
-        - 90% closed (from closed) -> open : 92
-        - 90% closed (from open) -> open : 102
-        - 90% closed (from closed) -> closed : 22
+        - open <-> closed : COOL_VALVE_STEP_AMOUNT (114)
+        - open -> 90% closed : COOL_VALVE_OPEN_TO_90_STEPS (82)
+        - 90% closed (from open) -> closed : opens fully (90->100, 90) then closes fully (100->0, 114)
+        - closed -> 90% closed : COOL_VALVE_CLOSED_TO_90_STEPS (24)
+        - 90% closed (from closed) -> open : COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS (92)
+        - 90% closed (from open) -> open : COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS (90)
+        - 90% closed (from closed) -> closed : opens fully (90->100, 92) then closes fully (100->0, 114)
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -162,66 +202,104 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
-             patch.object(piUtils, "_step_valve_motor") as mock_step:
+             patch.object(piUtils, "_step_valve_motor") as mock_step, \
+             patch("app.api.piUtils.time.sleep") as mock_sleep:
 
-            # 100 -> 90 : 102 close (dir=0)
+            # 100 -> 90 : close (dir=0)
             piUtils.setCoolingValvePosition(90)
-            mock_step.assert_called_once_with(25, 24, 23, 0, 102)
+            mock_step.assert_called_once_with(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS)
+            mock_sleep.assert_not_called()
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(piUtils.coolingValve90Origin, "open")
 
-            # 90 (from open) -> 0 : 12 close (dir=0)
+            # 90 (from open) -> 0 : open fully (dir=1), stop 1.0s, then close fully (dir=0)
+            events = []
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            mock_step.side_effect = lambda *args: events.append(("step", args))
+            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
             piUtils.setCoolingValvePosition(0)
-            mock_step.assert_called_once_with(25, 24, 23, 0, 12)
+            self.assertEqual(
+                events,
+                [
+                    ("step", (25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)),
+                    ("sleep", 1.0),
+                    ("step", (25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT)),
+                ],
+            )
+            mock_step.side_effect = None
+            mock_sleep.side_effect = None
             self.assertEqual(piUtils.coolingValvePosition, 0)
+            self.assertIsNone(piUtils.coolingValve90Origin)
 
-            # 0 -> 90 : 22 open (dir=1)
+            # 0 -> 90 : open (dir=1)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setCoolingValvePosition(90)
-            mock_step.assert_called_once_with(25, 24, 23, 1, 22)
+            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_CLOSED_TO_90_STEPS)
+            mock_sleep.assert_not_called()
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(piUtils.coolingValve90Origin, "closed")
 
-            # 90 (from closed) -> 100 : 92 open (dir=1)
+            # 90 (from closed) -> 100 : open (dir=1)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setCoolingValvePosition(100)
-            mock_step.assert_called_once_with(25, 24, 23, 1, 92)
+            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS)
+            mock_sleep.assert_not_called()
             self.assertEqual(piUtils.coolingValvePosition, 100)
 
             # Full travel 100 -> 0 -> 100 : 114 each
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setCoolingValvePosition(0)
-            mock_step.assert_called_once_with(25, 24, 23, 0, 114)
+            mock_step.assert_called_once_with(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT)
+            mock_sleep.assert_not_called()
 
+            mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            piUtils.setCoolingValvePosition(100)
+            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_STEP_AMOUNT)
+            mock_sleep.assert_not_called()
+
+            # Reversal: 100 -> 90 -> 100
+            mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            piUtils.setCoolingValvePosition(90)
+            mock_step.assert_called_once_with(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS)
             mock_step.reset_mock()
             piUtils.setCoolingValvePosition(100)
-            mock_step.assert_called_once_with(25, 24, 23, 1, 114)
+            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)
+            mock_sleep.assert_not_called()
 
-            # Reversal: 100 -> 90 (102 close) -> 100 (102 open)
-            mock_step.reset_mock()
-            piUtils.setCoolingValvePosition(90)
-            mock_step.assert_called_once_with(25, 24, 23, 0, 102)
-            mock_step.reset_mock()
-            piUtils.setCoolingValvePosition(100)
-            mock_step.assert_called_once_with(25, 24, 23, 1, 102)
-
-            # Reversal: 0 -> 90 (22 open) -> 0 (22 close)
+            # 0 -> 90 (from closed) -> 0 : opens fully (90->100), stops 1.0s, then closes fully (100->0)
             piUtils.setCoolingValvePosition(0)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setCoolingValvePosition(90)
-            mock_step.assert_called_once_with(25, 24, 23, 1, 22)
+            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_CLOSED_TO_90_STEPS)
+            mock_sleep.assert_not_called()
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.setCoolingValvePosition(0)
-            mock_step.assert_called_once_with(25, 24, 23, 0, 22)
+            self.assertEqual(
+                mock_step.call_args_list,
+                [
+                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS),
+                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT),
+                ],
+            )
+            mock_sleep.assert_called_once_with(1.0)
+            self.assertEqual(piUtils.coolingValvePosition, 0)
+            self.assertIsNone(piUtils.coolingValve90Origin)
 
     def test_automated_heating_stable_cooling_stable_heating_exact_steps(self):
         """
         Verify exact step sequence during automated control:
-        1. Heating active (heat=100, cool=0) -> stabilize -> heat 100->90 (102 close), cool 0->90 (22 open)
-        2. Cooling triggered -> heat 90(open)->0 (16 close), cool 90(closed)->100 (92 open)
-        3. Stabilize -> heat 0->90 (25 open), cool 100->90 (102 close)
-        4. Heating triggered -> cool 90(open)->0 (12 close), heat 90(closed)->100 (91 open)
+        1. Heating active (heat=100, cool=0) -> stabilize -> heat 100->90, cool 0->90
+        2. Cooling triggered -> heat 90(open)->100->0 (open fully then close fully), cool 90(closed)->100
+        3. Stabilize -> heat 0->90, cool 100->90
+        4. Heating triggered -> cool 90(open)->100->0 (open fully then close fully), heat 90(closed)->100
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -233,61 +311,72 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
-             patch.object(piUtils, "_step_valve_motor") as mock_step:
+             patch.object(piUtils, "_step_valve_motor") as mock_step, \
+             patch("app.api.piUtils.time.sleep") as mock_sleep:
 
             # 1. Trigger heating (heat 0->100: 118 open; cool stays 0)
             for _ in range(3):
                 piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, secondary_temp=24.5)
             self.assertEqual(piUtils.heatingValvePosition, 100)
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            mock_step.assert_called_once_with(6, 13, 19, 0, 118)
+            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT)
+            mock_sleep.assert_not_called()
 
-            # 2. Stabilize -> both valves go to 90% closed: heat 100->90 (102 close), cool 0->90 (22 open)
+            # 2. Stabilize -> both valves go to 90% closed: heat 100->90, cool 0->90
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
             self.assertEqual(piUtils.heatingValvePosition, 90)
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(
                 mock_step.call_args_list,
                 [
-                    unittest.mock.call(6, 13, 19, 1, 102),
-                    unittest.mock.call(25, 24, 23, 1, 22),
+                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS),
+                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_CLOSED_TO_90_STEPS),
                 ],
             )
+            mock_sleep.assert_not_called()
 
             # 3. Trigger cooling (3 readings): readings 1 & 2 must NOT move valves from 90% closed
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.applyTemperatureControl(28.0, 26.0, tolerance=0.5, secondary_temp=27.5)
             piUtils.applyTemperatureControl(28.0, 26.0, tolerance=0.5, secondary_temp=27.5)
             mock_step.assert_not_called()
+            mock_sleep.assert_not_called()
 
-            # Reading 3 triggers cooling -> heat 90(open)->0 (16 close), cool 90(closed)->100 (92 open)
+            # Reading 3 triggers cooling -> heat 90(open)->100->(1s stop)->0, cool 90(closed)->100
             piUtils.applyTemperatureControl(28.0, 26.0, tolerance=0.5, secondary_temp=27.5)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(
                 mock_step.call_args_list,
                 [
-                    unittest.mock.call(6, 13, 19, 1, 16),
-                    unittest.mock.call(25, 24, 23, 1, 92),
+                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
+                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT),
+                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS),
                 ],
             )
+            mock_sleep.assert_called_once_with(1.0)
 
-            # 4. Stabilize -> heat 0->90 (25 open), cool 100->90 (102 close)
+            # 4. Stabilize -> heat 0->90, cool 100->90
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
             self.assertEqual(piUtils.heatingValvePosition, 90)
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(
                 mock_step.call_args_list,
                 [
-                    unittest.mock.call(6, 13, 19, 0, 25),
-                    unittest.mock.call(25, 24, 23, 0, 102),
+                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_CLOSED_TO_90_STEPS),
+                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS),
                 ],
             )
+            mock_sleep.assert_not_called()
 
-            # 5. Trigger heating -> cool 90(open)->0 (12 close), heat 90(closed)->100 (91 open)
+            # 5. Trigger heating -> cool 90(open)->100->(1s stop)->0, heat 90(closed)->100
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             for _ in range(3):
                 piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, secondary_temp=24.5)
             self.assertEqual(piUtils.coolingValvePosition, 0)
@@ -295,10 +384,12 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(
                 mock_step.call_args_list,
                 [
-                    unittest.mock.call(25, 24, 23, 0, 12),
-                    unittest.mock.call(6, 13, 19, 0, 91),
+                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
+                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT),
+                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS),
                 ],
             )
+            mock_sleep.assert_called_once_with(1.0)
 
     # -------------------------------------------------------------------------
     # 2. INITIAL STARTUP SEQUENCE & FULL ADJUSTMENT PHASE
