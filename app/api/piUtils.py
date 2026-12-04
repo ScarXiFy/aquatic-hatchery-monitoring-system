@@ -236,10 +236,10 @@ mosfet = None
 # Map requested target to an effective target that yields true lux
 CALIBRATED_LUX = {
     0.0: 0.0,
-    100.0: 76.0,   # 130 Adjust this number until physical sensor reads 100
-    500.0: 346.0,   # 730
-    1000.0: 701.0, # 1400
-    3000.0: 2032.0, # 4500
+    100.0: 77.0,   # 130 Adjust this number until physical sensor reads 100
+    500.0: 345.0,   # 730
+    1000.0: 700.0, # 1400
+    3000.0: 2040.0, # 4500
 }
 
 def setDummyLux(target_lux: float):
