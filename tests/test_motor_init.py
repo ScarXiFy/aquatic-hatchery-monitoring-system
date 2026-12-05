@@ -35,7 +35,7 @@ class TestMotorInitAndPersistence(unittest.TestCase):
 
     def test_motor_init_when_saved_position_greater_than_zero(self):
         """Test initializeBleedValveMotor restores saved position without physical motor movement."""
-        save_motor_state("bleed_valve", 2)
+        save_motor_state("bleed_valve", 1)
         piUtils.motorInit = False
 
         mock_gpio = MagicMock()
@@ -49,8 +49,8 @@ class TestMotorInitAndPersistence(unittest.TestCase):
             piUtils.initializeBleedValveMotor()
             self.assertTrue(piUtils.motorInit)
             self.assertFalse(piUtils.bleedValveDriverEnabled)
-            self.assertEqual(piUtils.doBleedValvePercent, 66.0)
-            self.assertEqual(load_motor_state("bleed_valve"), 2)
+            self.assertEqual(piUtils.doBleedValvePercent, 50.0)
+            self.assertEqual(load_motor_state("bleed_valve"), 1)
 
             # Verify ENABLE pin is pulled HIGH to keep driver disabled when idle
             mock_gpio.output.assert_called_once_with(piUtils.bleedValveEnablePin, 1)
@@ -64,7 +64,7 @@ class TestMotorInitAndPersistence(unittest.TestCase):
         piUtils.doBleedValvePercent = 0.0
 
         with patch('logging.critical') as mock_critical:
-            piUtils.setDoBleedValveMotor(33.0)
+            piUtils.setDoBleedValveMotor(50.0)
             self.assertEqual(piUtils.doBleedValvePercent, 0.0)
             mock_critical.assert_called_with("[RPI] Bleed valve motor not initialized! Movement skipped.")
 
@@ -83,10 +83,15 @@ class TestMotorInitAndPersistence(unittest.TestCase):
              patch.object(piUtils, 'CCW', 0), \
              patch('time.sleep', return_value=None):
 
-            piUtils.setDoBleedValveMotor(66.0)
-            self.assertEqual(piUtils.doBleedValvePercent, 66.0)
+            piUtils.setDoBleedValveMotor(100.0)
+            self.assertEqual(piUtils.doBleedValvePercent, 100.0)
             self.assertEqual(load_motor_state("bleed_valve"), 2)
             self.assertFalse(piUtils.bleedValveDriverEnabled)
+            step_high_calls = [
+                c for c in mock_gpio.output.call_args_list
+                if c == unittest.mock.call(piUtils.bleedValveStepPin, 1)
+            ]
+            self.assertEqual(len(step_high_calls), 600)
             enable_calls = [
                 c for c in mock_gpio.output.call_args_list
                 if c.args[0] == piUtils.bleedValveEnablePin

@@ -28,7 +28,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
         piUtils.peltiersActive = True
         piUtils._dosvcounter = 1  # Valve 1 OPEN, Valve 2 CLOSED
         piUtils.doSolenoidValveOpen = True
-        piUtils.doBleedValvePercent = 33.0
+        piUtils.doBleedValvePercent = 50.0
         piUtils.aeratorFanActive = True
         piUtils.aeratorCoolerFanActive = True
         piUtils.heatingPumpActive = False
@@ -59,7 +59,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 "peltiers": True,
                 "aerator_valve_1": True,
                 "aerator_valve_2": False,
-                "bleed_valve": 33,
+                "bleed_valve": 50,
                 "heating_pump": False,
                 "cooling_pump": True,
                 "mixing_fan": True,
@@ -113,13 +113,13 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     piUtils.set_maintenance_component(valve_name, invalid)
 
-        # Test all discrete bleed valve positions: 0, 33, 66, 100
-        for opening in (0, 33, 66, 100):
+        # Test all discrete bleed valve positions: 0, 50, 100
+        for opening in (0, 50, 100):
             bleed_state = piUtils.set_maintenance_component("bleed_valve", opening)
             self.assertEqual(bleed_state["components"]["bleed_valve"], opening)
 
         # Invalid bleed valve openings must raise ValueError
-        for invalid in (50, -1, 101, True, "abc"):
+        for invalid in (33, 66, -1, 101, True, "abc"):
             with self.assertRaises(ValueError):
                 piUtils.set_maintenance_component("bleed_valve", invalid)
 
@@ -147,14 +147,14 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 "peltiers": True,
                 "aerator_valve_1": True,
                 "aerator_valve_2": False,
-                "bleed_valve": 33,
+                "bleed_valve": 50,
                 "heating_pump": False,
                 "cooling_pump": True,
                 "mixing_fan": True,
             },
         )
         self.assertEqual(piUtils._dosvcounter, 1)
-        self.assertEqual(piUtils.doBleedValvePercent, 33.0)
+        self.assertEqual(piUtils.doBleedValvePercent, 50.0)
         self.assertTrue(piUtils.heaterActive)
         self.assertFalse(piUtils.heatingValveOpen)
         self.assertEqual(piUtils.heatingValvePosition, 0)
@@ -232,14 +232,14 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 piUtils.VALVE_STEP_AMOUNT,
             )
 
-            # Bleed valve: starts at 33% (level 1) -> move to 100% (level 3): CCW 2 * STEPS_PER_POSITION;
+            # Bleed valve: starts at 50% (level 1) -> move to 100% (level 2): CCW 1 * STEPS_PER_POSITION;
             # second call to 100% is a no-op
             piUtils.set_maintenance_component("bleed_valve", 100)
             piUtils.set_maintenance_component("bleed_valve", 100)
             self.assertEqual(mock_bleed_step.call_count, 1)
-            mock_bleed_step.assert_called_with(piUtils.CCW, 2 * piUtils.STEPS_PER_POSITION)
+            mock_bleed_step.assert_called_with(piUtils.CCW, 1 * piUtils.STEPS_PER_POSITION)
 
-            # Exit maintenance mode -> steps heating valve back CW, steps bleed valve back CW to 33%,
+            # Exit maintenance mode -> steps heating valve back CW, steps bleed valve back CW to 50%,
             # does NOT step cooling valve (never moved), and restores all GPIO outputs to pre-maintenance state
             mock_gpio.output.reset_mock()
             mock_step.reset_mock()
@@ -255,7 +255,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                 piUtils.VALVE_STEP_AMOUNT,
             )
             self.assertEqual(mock_bleed_step.call_count, 1)
-            mock_bleed_step.assert_called_with(piUtils.CW, 2 * piUtils.STEPS_PER_POSITION)
+            mock_bleed_step.assert_called_with(piUtils.CW, 1 * piUtils.STEPS_PER_POSITION)
             mock_gpio.output.assert_any_call(piUtils.heatingSystemPin, mock_gpio.HIGH)
             for pin in piUtils.PELTIER_PINS:
                 mock_gpio.output.assert_any_call(pin, mock_gpio.LOW)
@@ -495,8 +495,8 @@ class TestMaintenanceModeBackend(unittest.TestCase):
 
     def test_bleed_valve_uses_absolute_target_positions_not_relative_stacking(self):
         """
-        Starting at 0%, pressing 33 then 66 must move by delta (0->33 = +1 pos, 33->66 = +1 pos)
-        for a total of 2 positions (66%), NOT stacking 1 + 2 = 3 positions (99%/100%).
+        Starting at 0%, pressing 50 then 100 must move by delta (0->50 = +1 pos, 50->100 = +1 pos)
+        for a total of 2 positions (100% / 600 steps), NOT stacking 1 + 2 = 3 positions.
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -509,27 +509,27 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             piUtils.enter_maintenance_mode()
             self.assertEqual(piUtils.get_maintenance_state()["components"]["bleed_valve"], 0)
 
-            # 0% (level 0) -> 33% (level 1): moves +1 position (200 steps CCW)
-            piUtils.set_maintenance_component("bleed_valve", 33)
+            # 0% (level 0) -> 50% (level 1): moves +1 position (300 steps CCW)
+            piUtils.set_maintenance_component("bleed_valve", 50)
             mock_bleed_step.assert_called_once_with(piUtils.CCW, 1 * piUtils.STEPS_PER_POSITION)
-            self.assertEqual(piUtils.get_maintenance_state()["components"]["bleed_valve"], 33)
+            self.assertEqual(piUtils.get_maintenance_state()["components"]["bleed_valve"], 50)
 
-            # 33% (level 1) -> 66% (level 2): moves ONLY +1 position (200 steps CCW), NOT +2 (400 steps)
+            # 50% (level 1) -> 100% (level 2): moves ONLY +1 position (300 steps CCW), NOT +2 (600 steps)
             mock_bleed_step.reset_mock()
-            piUtils.set_maintenance_component("bleed_valve", 66)
+            piUtils.set_maintenance_component("bleed_valve", 100)
             mock_bleed_step.assert_called_once_with(piUtils.CCW, 1 * piUtils.STEPS_PER_POSITION)
-            self.assertEqual(piUtils.get_maintenance_state()["components"]["bleed_valve"], 66)
+            self.assertEqual(piUtils.get_maintenance_state()["components"]["bleed_valve"], 100)
 
-            # Pressing 66% again is a no-op (0 steps)
+            # Pressing 100% again is a no-op (0 steps)
             mock_bleed_step.reset_mock()
-            piUtils.set_maintenance_component("bleed_valve", 66)
+            piUtils.set_maintenance_component("bleed_valve", 100)
             mock_bleed_step.assert_not_called()
 
-            # 66% (level 2) -> 33% (level 1): moves -1 position (200 steps CW)
-            piUtils.set_maintenance_component("bleed_valve", 33)
+            # 100% (level 2) -> 50% (level 1): moves -1 position (300 steps CW)
+            piUtils.set_maintenance_component("bleed_valve", 50)
             mock_bleed_step.assert_called_once_with(piUtils.CW, 1 * piUtils.STEPS_PER_POSITION)
 
-            # Exit maintenance mode: reverts 33% (level 1) -> 0% (level 0): moves -1 position (200 steps CW)
+            # Exit maintenance mode: reverts 50% (level 1) -> 0% (level 0): moves -1 position (300 steps CW)
             mock_bleed_step.reset_mock()
             piUtils.exit_maintenance_mode()
             mock_bleed_step.assert_called_once_with(piUtils.CW, 1 * piUtils.STEPS_PER_POSITION)
@@ -606,8 +606,8 @@ class TestMaintenanceModeAPIAndUI(unittest.TestCase):
             )
             self.assertEqual(res_valve_bool.status_code, 400)
 
-        # Set bleed valve opening via API (0, 33, 66, 100)
-        for opening in (0, 33, 66, 100):
+        # Set bleed valve opening via API (0, 50, 100)
+        for opening in (0, 50, 100):
             res_bleed = self.client.post(
                 "/api/maintenance/component",
                 json={"component": "bleed_valve", "state": opening},
@@ -615,12 +615,13 @@ class TestMaintenanceModeAPIAndUI(unittest.TestCase):
             self.assertEqual(res_bleed.status_code, 200)
             self.assertEqual(res_bleed.get_json()["components"]["bleed_valve"], opening)
 
-        # Invalid bleed valve opening returns 400
-        res_bleed_bad = self.client.post(
-            "/api/maintenance/component",
-            json={"component": "bleed_valve", "state": 50},
-        )
-        self.assertEqual(res_bleed_bad.status_code, 400)
+        # Invalid bleed valve openings (including legacy 33/66) return 400
+        for bad_opening in (33, 66):
+            res_bleed_bad = self.client.post(
+                "/api/maintenance/component",
+                json={"component": "bleed_valve", "state": bad_opening},
+            )
+            self.assertEqual(res_bleed_bad.status_code, 400)
 
         # Unknown component returns 400
         res_bad = self.client.post(
@@ -663,8 +664,7 @@ class TestMaintenanceModeAPIAndUI(unittest.TestCase):
             'data-maint-card="bleed_valve"',
             'id="maint-status-bleed_valve"',
             'data-maint-bleed-value="0"',
-            'data-maint-bleed-value="33"',
-            'data-maint-bleed-value="66"',
+            'data-maint-bleed-value="50"',
             'data-maint-bleed-value="100"',
             "Normal Mode Active",
             "js/maintenance.js",
@@ -672,6 +672,8 @@ class TestMaintenanceModeAPIAndUI(unittest.TestCase):
         for token in expected_tokens:
             self.assertIn(token, html, f"Missing expected UI element: {token}")
 
+        self.assertNotIn('data-maint-bleed-value="33"', html)
+        self.assertNotIn('data-maint-bleed-value="66"', html)
         self.assertNotIn('id="maintenance-mode-badge"', html)
         self.assertNotIn('id="maintenance-feedback"', html)
         self.assertNotIn('id="maintenance-banner-desc"', html)

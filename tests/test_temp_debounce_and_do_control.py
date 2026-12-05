@@ -59,9 +59,9 @@ class TestTempDebounceAndDoControl(unittest.TestCase):
         all DO aerator valves must be closed (count = 0, fan OFF) instead of
         maintaining current open valves, and the bleed valve must fully open (100%).
         """
-        # Start with 2 open aerator valves, bleed valve at 33%, and fan ON
+        # Start with 2 open aerator valves, bleed valve at 50%, and fan ON
         piUtils.setDoSolenoidValveCount(2)
-        piUtils.doBleedValve(33.0)
+        piUtils.doBleedValve(50.0)
         self.assertEqual(piUtils._dosvcounter, 2)
         self.assertTrue(piUtils.aeratorFanActive)
 
@@ -84,7 +84,7 @@ class TestTempDebounceAndDoControl(unittest.TestCase):
 
         # Exactly at high threshold (7.5 mg/L)
         piUtils.setDoSolenoidValveCount(1)
-        piUtils.doBleedValve(66.0)
+        piUtils.doBleedValve(50.0)
         piUtils.applyDissolvedOxygenControl(do_level=7.5, setpoint=7.2, tolerance=0.3)
         self.assertEqual(piUtils._dosvcounter, 0)
         self.assertFalse(piUtils.aeratorFanActive)
@@ -104,18 +104,24 @@ class TestTempDebounceAndDoControl(unittest.TestCase):
         """
         When DO drops to or below setpoint - 0.3 (<= 6.9 mg/L),
         DO control is enabled: opens aerator solenoid valve (increments count),
-        and closes bleed valve by 33%.
+        and closes bleed valve by 50% per step (100% -> 50% -> 0%).
         """
         piUtils.setDoSolenoidValveCount(0)
-        piUtils.doBleedValve(66.0)
+        piUtils.doBleedValve(100.0)
         piUtils._last_do_trig_time = 0.0
 
-        # DO = 6.9 (exactly 0.3 below setpoint)
+        # DO = 6.9 (exactly 0.3 below setpoint) -> 1st valve opens, bleed 100% -> 50%
         piUtils.applyDissolvedOxygenControl(do_level=6.9, setpoint=7.2, tolerance=0.3)
         self.assertEqual(piUtils._dosvcounter, 1)
         self.assertTrue(piUtils.doSolenoidValveOpen)
         self.assertTrue(piUtils.aeratorFanActive)
-        self.assertAlmostEqual(piUtils.doBleedValvePercent, 33.0, places=1)
+        self.assertAlmostEqual(piUtils.doBleedValvePercent, 50.0, places=1)
+
+        # Next DO LOW trigger -> 2nd valve opens, bleed 50% -> 0%
+        piUtils._last_do_trig_time = 0.0
+        piUtils.applyDissolvedOxygenControl(do_level=6.9, setpoint=7.2, tolerance=0.3)
+        self.assertEqual(piUtils._dosvcounter, 2)
+        self.assertAlmostEqual(piUtils.doBleedValvePercent, 0.0, places=1)
 
     def test_do_control_high_do_above_upper_deviation(self):
         """

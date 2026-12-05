@@ -586,7 +586,7 @@ def set_maintenance_component_route():
                 raw_val = payload[key]
                 break
         if raw_val is None or isinstance(raw_val, bool):
-            return jsonify({"error": "bleed_valve opening must be one of 0, 33, 66, 100"}), 400
+            return jsonify({"error": "bleed_valve opening must be one of 0, 50, 100"}), 400
         desired = raw_val
     elif comp_name in ("heating_valve", "cooling_valve"):
         raw_val = None

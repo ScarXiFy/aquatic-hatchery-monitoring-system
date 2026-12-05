@@ -1030,13 +1030,13 @@ class TestStartupAndValveCycles(unittest.TestCase):
         piUtils.STARTUP_PUMP_DURATION = 0.25
         try:
             piUtils.setDoSolenoidValveCount(0)
-            piUtils.doBleedValve(66.0)
+            piUtils.doBleedValve(100.0)
             piUtils._last_do_trig_time = 0.0
 
             piUtils.begin_initial_startup(self.app)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
 
-            # Low DO (6.0 vs 7.2) during priming -> DO solenoid opens & bleed closes 33%,
+            # Low DO (6.0 vs 7.2) during priming -> DO solenoid opens & bleed closes 50%,
             # while heating/cooling valves remain closed (0%)
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
@@ -1048,7 +1048,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
                 do_setpoint=7.2,
             )
             self.assertEqual(piUtils._dosvcounter, 1)
-            self.assertAlmostEqual(piUtils.doBleedValvePercent, 33.0, places=1)
+            self.assertAlmostEqual(piUtils.doBleedValvePercent, 50.0, places=1)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
 

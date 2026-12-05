@@ -110,8 +110,8 @@ bleedValveEnablePin = 22
 
 # Stepper motor configuration parameters
 STEP_DELAY = 0.001          # 1 ms pulse spacing
-STEPS_PER_POSITION = 200     # ~33 degree rotation per position (0%, 33%, 66%, 100%)
-BLEED_VALVE_POSITIONS = [0.0, 33.0, 66.0, 100.0]
+STEPS_PER_POSITION = 300     # 50% step rotation per position (0%, 50%, 100%; 600 steps full travel)
+BLEED_VALVE_POSITIONS = [0.0, 50.0, 100.0]
 
 isRpiPresent: bool = True
 try:
@@ -1540,8 +1540,8 @@ def initializeBleedValveMotor(app=None):
 
 def setDoBleedValveMotor(target_percent: float):
     """
-    Control Wantai 42bygh610-1 stepper motor for the bleed valve across 4 discrete positions:
-    0%, 33%, 66%, and 100%.
+    Control Wantai 42bygh610-1 stepper motor for the bleed valve across 3 discrete positions:
+    0%, 50%, and 100%.
     Enables the driver only during stepping and disables it immediately afterward.
     """
     global doBleedValvePercent, bleedValveDriverEnabled
@@ -2646,7 +2646,7 @@ def applyDissolvedOxygenControl(do_level: float, setpoint: float, tolerance: flo
     Maintains dissolved oxygen level:
     - do_level <= setpoint - tolerance (deviation >= 0.3 mg/L below setpoint):
         DO control enabled -> opens aerator solenoid valve (increments open valve count),
-        closes bleed valve by 33%.
+        closes bleed valve by 50%.
     - setpoint - tolerance < do_level < setpoint:
         DO recovering -> maintains current number of open valves.
     - setpoint <= do_level <= setpoint + tolerance (between setpoint and 0.3 mg/L deviation above setpoint):
@@ -2694,9 +2694,9 @@ def applyDissolvedOxygenControl(do_level: float, setpoint: float, tolerance: flo
         return
     _last_do_trig_time = now
 
-    print(f"[CONTROL] DO LOW ({do_level} mg/L <= {low} mg/L, setpoint {setpoint} mg/L) - enabling DO control: opening aerator solenoid, closing bleed 33%")
+    print(f"[CONTROL] DO LOW ({do_level} mg/L <= {low} mg/L, setpoint {setpoint} mg/L) - enabling DO control: opening aerator solenoid, closing bleed 50%")
     doSolenoidValve(True)
-    doBleedValve(max(0.0, doBleedValvePercent - 33.0))
+    doBleedValve(max(0.0, doBleedValvePercent - 50.0))
 
 
 # ---------------------------------------------------------------------------
@@ -2960,20 +2960,20 @@ def _nearest_bleed_valve_level(percent: float) -> int:
 
 def _validate_bleed_valve_opening(value) -> tuple[int, int]:
     """
-    Validate a discrete bleed valve opening (0, 33, 66, or 100).
+    Validate a discrete bleed valve opening (0, 50, or 100).
     Returns (level_index, opening_int). Raises ValueError for invalid values.
     """
     if isinstance(value, bool):
-        raise ValueError("Bleed valve opening must be one of 0, 33, 66, 100")
+        raise ValueError("Bleed valve opening must be one of 0, 50, 100")
     try:
         numeric = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError("Bleed valve opening must be one of 0, 33, 66, 100") from exc
+        raise ValueError("Bleed valve opening must be one of 0, 50, 100") from exc
 
     for idx, pos in enumerate(BLEED_VALVE_POSITIONS):
         if abs(numeric - pos) < 1e-6:
             return idx, int(round(pos))
-    raise ValueError("Bleed valve opening must be one of 0, 33, 66, 100")
+    raise ValueError("Bleed valve opening must be one of 0, 50, 100")
 
 
 def _step_bleed_valve_motor(direction, total_steps: int):
@@ -3510,7 +3510,7 @@ def set_maintenance_component(component: str, state) -> dict:
       - 'aerator_valve_1'    : OPEN (True) / CLOSED (False) for 1st aerator solenoid valve
       - 'aerator_valve_2'    : OPEN (True) / CLOSED (False) for 2nd aerator solenoid valve
       - 'aerator_valves_both': OPEN (True) / CLOSED (False) for both aerator solenoid valves
-      - 'bleed_valve'        : discrete opening percentage (0, 33, 66, or 100)
+      - 'bleed_valve'        : discrete opening percentage (0, 50, or 100)
       - 'heating_pump'       : ON (True) / OFF (False) for heating tank water pump
       - 'cooling_pump'       : ON (True) / OFF (False) for cooling tank water pump
       - 'mixing_fan'         : ON (True) / OFF (False) for mixing fan

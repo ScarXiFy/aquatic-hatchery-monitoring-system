@@ -135,7 +135,7 @@
         });
     });
 
-    // Update Bleed Valve panel (0%, 33%, 66%, 100%)
+    // Update Bleed Valve panel (0%, 50%, 100%)
     const bleedVal = Number.isFinite(Number(components.bleed_valve))
       ? Math.round(Number(components.bleed_valve))
       : 0;
