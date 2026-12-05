@@ -932,7 +932,7 @@ def _step_valve_motor(enable_pin: int, dir_pin: int, pul_pin: int, direction, st
         try:
             GPIO.output(enable_pin, MOTOR_ENABLE)
             GPIO.output(dir_pin, direction)
-            time.sleep(0.005)
+            time.sleep(0.015)
             for _ in range(steps):
                 GPIO.output(pul_pin, GPIO.HIGH)
                 time.sleep(VALVE_STEP_DELAY)
