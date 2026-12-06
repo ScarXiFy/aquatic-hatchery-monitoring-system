@@ -69,7 +69,7 @@ class TestCalibrationUI(unittest.TestCase):
         self.assertIn('data-sensor="heating_temp"', self.base_html)
         self.assertIn('value="heating_temp"', self.base_html)
         self.assertIn("heating_temp:", self.calibration_js)
-        self.assertIn("28-7cf4d4452c40", self.calibration_js)
+        self.assertIn("28-0623c3671909", self.calibration_js)
 
         self.assertIn(".calibration-sensor-buttons-row", self.dashboard_css)
         self.assertIn(".btn-sensor-select", self.dashboard_css)

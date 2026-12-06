@@ -2726,7 +2726,7 @@ if isRpiPresent:
     _base_dir = "/sys/bus/w1/devices/"
     _main_id = "28-000000b197bd"
     _mixing_id = "28-000000b260f4"
-    _heating_id = _os.environ.get("HEATING_TANK_DEVICE_ID", "").strip() or "28-7cf4d4452c40"
+    _heating_id = _os.environ.get("HEATING_TANK_DEVICE_ID", "").strip() or "28-0623c3671909"
 
     _temp_device_file = _base_dir + _main_id + "/w1_slave"
     _temp_secondary_device_file = _base_dir + _mixing_id + "/w1_slave"
@@ -2829,7 +2829,7 @@ def _refresh_ds18b20_device_file(role: str):
     base_dir = "/sys/bus/w1/devices/"
     main_id = "28-000000b197bd"
     mixing_id = "28-000000b260f4"
-    heating_id = _os.environ.get("HEATING_TANK_DEVICE_ID", "").strip() or "28-7cf4d4452c40"
+    heating_id = _os.environ.get("HEATING_TANK_DEVICE_ID", "").strip() or "28-0623c3671909"
     if role == "main":
         path = base_dir + main_id + "/w1_slave"
         if _os.path.exists(path):

@@ -44,7 +44,7 @@ SENSOR_CONFIGS = {
     "heating": {
         "key": "heating",
         "label": "Heating Tank Sensor",
-        "default_device_id": "28-7cf4d4452c40",
+        "default_device_id": "28-0623c3671909",
     },
 }
 

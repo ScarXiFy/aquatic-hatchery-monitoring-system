@@ -288,10 +288,10 @@ class TestCalibrationBackend(unittest.TestCase):
         self.assertAlmostEqual(latest["salinity"], round(38.265306 * 0.80, 2), places=2)
 
     def test_heating_tank_temp_calibration_and_sensor_id(self):
-        """Verify heating_temp calibration works end-to-end and default sensor ID is 28-7cf4d4452c40."""
+        """Verify heating_temp calibration works end-to-end and default sensor ID is 28-0623c3671909."""
         from app.services.temp_sensor import HEATING_TANK_DEVICE_ID
 
-        self.assertEqual(HEATING_TANK_DEVICE_ID, "28-7cf4d4452c40")
+        self.assertEqual(HEATING_TANK_DEVICE_ID, "28-0623c3671909")
 
         ensure_default_calibrations(self.conn)
         cal = get_latest_calibration("heating_temp", db=self.conn)

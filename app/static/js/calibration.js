@@ -145,7 +145,7 @@
       type: "temp",
       unit: "°C",
       inputUnit: "°C",
-      channelLabel: "DS18B20 1-Wire (Heating Tank - 28-7cf4d4452c40)",
+      channelLabel: "DS18B20 1-Wire (Heating Tank - 28-0623c3671909)",
       actualLabel: "Actual Temperature Reading",
       refLabel: "Reference Thermometer Reading (°C)",
       actualColTitle: "Sensor Temperature (°C)",
