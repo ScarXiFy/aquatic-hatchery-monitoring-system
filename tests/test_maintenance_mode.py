@@ -271,7 +271,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             piUtils.set_maintenance_component("flux_capacitor", True)
 
     def test_maintenance_cooling_valve_uses_114_steps_dir1_open_dir0_close(self):
-        """Verify maintenance cooling valve closes with dir=0 (114 steps) and opens with dir=1 (114 steps), plus 90% closed step counts."""
+        """Verify maintenance cooling valve closes with dir=0 and opens with dir=1, plus 90% closed multi-stage transitions."""
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
         mock_gpio.LOW = 0
@@ -286,43 +286,69 @@ class TestMaintenanceModeBackend(unittest.TestCase):
              patch("app.api.piUtils.time.sleep") as mock_sleep:
             piUtils.enter_maintenance_mode()
 
-            # Close cooling valve (100 -> 0) -> dir=0, 114 steps
+            # Close cooling valve (100 -> 0) -> dir=0, full travel steps
             piUtils.set_maintenance_component("cooling_valve", 0)
             mock_step.assert_called_with(
                 piUtils.coolValveEnablePin,
                 piUtils.coolValveDirPin,
                 piUtils.coolValvePulPin,
                 0,
-                114,
+                piUtils.COOL_VALVE_STEP_AMOUNT,
             )
             mock_sleep.assert_not_called()
 
-            # Closed to 90% closed (0 -> 90) -> dir=1 (open)
+            # Closed to 90% closed (0 -> 100 -> 1s stop -> 90) -> open fully, pause 1s, then close to 90%
+            events = []
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            mock_step.side_effect = lambda *args: events.append(("step", args))
+            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
             piUtils.set_maintenance_component("cooling_valve", 90)
-            mock_step.assert_called_once_with(
-                piUtils.coolValveEnablePin,
-                piUtils.coolValveDirPin,
-                piUtils.coolValvePulPin,
-                1,
-                piUtils.COOL_VALVE_CLOSED_TO_90_STEPS,
+            self.assertEqual(
+                events,
+                [
+                    (
+                        "step",
+                        (
+                            piUtils.coolValveEnablePin,
+                            piUtils.coolValveDirPin,
+                            piUtils.coolValvePulPin,
+                            1,
+                            piUtils.COOL_VALVE_STEP_AMOUNT,
+                        ),
+                    ),
+                    ("sleep", 1.0),
+                    (
+                        "step",
+                        (
+                            piUtils.coolValveEnablePin,
+                            piUtils.coolValveDirPin,
+                            piUtils.coolValvePulPin,
+                            0,
+                            piUtils.COOL_VALVE_OPEN_TO_90_STEPS,
+                        ),
+                    ),
+                ],
             )
-            mock_sleep.assert_not_called()
+            mock_step.side_effect = None
+            mock_sleep.side_effect = None
 
-            # 90% (from closed) to fully open (90 -> 100) -> dir=1 (open)
+            # 90% (arrived via full open) to fully open (90 -> 100) -> dir=1 (open)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.set_maintenance_component("cooling_valve", 100)
             mock_step.assert_called_once_with(
                 piUtils.coolValveEnablePin,
                 piUtils.coolValveDirPin,
                 piUtils.coolValvePulPin,
                 1,
-                piUtils.COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS,
+                piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS,
             )
             mock_sleep.assert_not_called()
 
             # Open to 90% closed (100 -> 90) -> dir=0 (close)
             mock_step.reset_mock()
+            mock_sleep.reset_mock()
             piUtils.set_maintenance_component("cooling_valve", 90)
             mock_step.assert_called_once_with(
                 piUtils.coolValveEnablePin,
@@ -369,10 +395,30 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             mock_step.side_effect = None
             mock_sleep.side_effect = None
 
-            # 0 -> 90 (from closed) -> 0 : opens fully (90->100), stops 1s, then closes fully (100->0)
+            # 0 -> 90 (via full open) -> 0 : both transitions go via 100% with 1s stop
             mock_step.reset_mock()
             mock_sleep.reset_mock()
             piUtils.set_maintenance_component("cooling_valve", 90)
+            self.assertEqual(
+                mock_step.call_args_list,
+                [
+                    unittest.mock.call(
+                        piUtils.coolValveEnablePin,
+                        piUtils.coolValveDirPin,
+                        piUtils.coolValvePulPin,
+                        1,
+                        piUtils.COOL_VALVE_STEP_AMOUNT,
+                    ),
+                    unittest.mock.call(
+                        piUtils.coolValveEnablePin,
+                        piUtils.coolValveDirPin,
+                        piUtils.coolValvePulPin,
+                        0,
+                        piUtils.COOL_VALVE_OPEN_TO_90_STEPS,
+                    ),
+                ],
+            )
+            mock_sleep.assert_called_once_with(1.0)
             mock_step.reset_mock()
             mock_sleep.reset_mock()
             piUtils.set_maintenance_component("cooling_valve", 0)
@@ -384,7 +430,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                         piUtils.coolValveDirPin,
                         piUtils.coolValvePulPin,
                         1,
-                        piUtils.COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS,
+                        piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS,
                     ),
                     unittest.mock.call(
                         piUtils.coolValveEnablePin,
@@ -397,7 +443,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             )
             mock_sleep.assert_called_once_with(1.0)
 
-            # Exit maintenance mode -> reverts cooling valve 0 -> 100 (dir=1, 114 steps)
+            # Exit maintenance mode -> reverts cooling valve 0 -> 100 (dir=1, full travel steps)
             mock_step.reset_mock()
             mock_sleep.reset_mock()
             piUtils.exit_maintenance_mode()
@@ -411,7 +457,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             mock_sleep.assert_not_called()
 
     def test_maintenance_heating_valve_closes_via_full_open_from_90_percent(self):
-        """Verify maintenance heating valve opens fully, pauses 1s, then closes fully when closing from 90% closed (including on exit revert)."""
+        """Verify maintenance heating valve uses 1s multi-stage transitions via full open for both 90->0 and 0->90 (including exit revert)."""
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
         mock_gpio.LOW = 0
@@ -464,9 +510,44 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             mock_step.side_effect = None
             mock_sleep.side_effect = None
 
-            # 0 -> 90 (from closed), then exit maintenance mode reverting to 0:
-            # must open fully (90 -> 100), stop 1.0s, then close fully (100 -> 0)
+            # 0 -> 90: must open fully (0 -> 100), stop 1.0s, then move to 90% closed (100 -> 90)
+            events = []
+            mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            mock_step.side_effect = lambda *args: events.append(("step", args))
+            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
             piUtils.set_maintenance_component("heating_valve", 90)
+            self.assertEqual(
+                events,
+                [
+                    (
+                        "step",
+                        (
+                            piUtils.heatValveEnablePin,
+                            piUtils.heatValveDirPin,
+                            piUtils.heatValvePulPin,
+                            piUtils.HEAT_VALVE_OPEN_DIR,
+                            piUtils.HEAT_VALVE_STEP_AMOUNT,
+                        ),
+                    ),
+                    ("sleep", 1.0),
+                    (
+                        "step",
+                        (
+                            piUtils.heatValveEnablePin,
+                            piUtils.heatValveDirPin,
+                            piUtils.heatValvePulPin,
+                            piUtils.HEAT_VALVE_CLOSE_DIR,
+                            piUtils.HEAT_VALVE_OPEN_TO_90_STEPS,
+                        ),
+                    ),
+                ],
+            )
+            mock_step.side_effect = None
+            mock_sleep.side_effect = None
+
+            # Exit maintenance mode reverting 90 -> 0:
+            # must open fully (90 -> 100), stop 1.0s, then close fully (100 -> 0)
             mock_step.reset_mock()
             mock_sleep.reset_mock()
             piUtils.exit_maintenance_mode()
@@ -478,7 +559,7 @@ class TestMaintenanceModeBackend(unittest.TestCase):
                         piUtils.heatValveDirPin,
                         piUtils.heatValvePulPin,
                         piUtils.HEAT_VALVE_OPEN_DIR,
-                        piUtils.HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS,
+                        piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS,
                     ),
                     unittest.mock.call(
                         piUtils.heatValveEnablePin,
@@ -492,6 +573,51 @@ class TestMaintenanceModeBackend(unittest.TestCase):
             mock_sleep.assert_called_once_with(1.0)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertIsNone(piUtils.heatingValve90Origin)
+
+            # Enter maintenance from 90%, move to 0%, then exit maintenance reverting 0 -> 90:
+            # must open fully (0 -> 100), stop 1.0s, then move to 90% closed (100 -> 90)
+            piUtils.heatingValvePosition = 90
+            piUtils.heatingValve90Origin = "open"
+            piUtils.heatingValveOpen = False
+            piUtils._last_synced_heating_valve_open = False
+            piUtils.enter_maintenance_mode()
+            piUtils.set_maintenance_component("heating_valve", 0)
+            events = []
+            mock_step.reset_mock()
+            mock_sleep.reset_mock()
+            mock_step.side_effect = lambda *args: events.append(("step", args))
+            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
+            piUtils.exit_maintenance_mode()
+            self.assertEqual(
+                events,
+                [
+                    (
+                        "step",
+                        (
+                            piUtils.heatValveEnablePin,
+                            piUtils.heatValveDirPin,
+                            piUtils.heatValvePulPin,
+                            piUtils.HEAT_VALVE_OPEN_DIR,
+                            piUtils.HEAT_VALVE_STEP_AMOUNT,
+                        ),
+                    ),
+                    ("sleep", 1.0),
+                    (
+                        "step",
+                        (
+                            piUtils.heatValveEnablePin,
+                            piUtils.heatValveDirPin,
+                            piUtils.heatValvePulPin,
+                            piUtils.HEAT_VALVE_CLOSE_DIR,
+                            piUtils.HEAT_VALVE_OPEN_TO_90_STEPS,
+                        ),
+                    ),
+                ],
+            )
+            mock_step.side_effect = None
+            mock_sleep.side_effect = None
+            self.assertEqual(piUtils.heatingValvePosition, 90)
+            self.assertEqual(piUtils.heatingValve90Origin, "open")
 
     def test_bleed_valve_uses_absolute_target_positions_not_relative_stacking(self):
         """

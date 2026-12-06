@@ -149,7 +149,7 @@ class TestMainValve(unittest.TestCase):
         self.assertEqual(piUtils.heatingValvePosition, 90)
         self.assertEqual(piUtils.coolingValvePosition, 90)
         self.assertEqual(piUtils.heatingValve90Origin, "open")
-        self.assertEqual(piUtils.coolingValve90Origin, "closed")
+        self.assertEqual(piUtils.coolingValve90Origin, "open")
         self.assertTrue(piUtils.mainValveOpen)
 
         # 3. Trigger cooling (temp > desired, 3 consecutive readings)
@@ -179,7 +179,7 @@ class TestMainValve(unittest.TestCase):
         self.assertEqual(piUtils.heatingValvePosition, 90)
         self.assertEqual(piUtils.coolingValvePosition, 90)
         self.assertEqual(piUtils.coolingValve90Origin, "open")
-        self.assertEqual(piUtils.heatingValve90Origin, "closed")
+        self.assertEqual(piUtils.heatingValve90Origin, "open")
         self.assertTrue(piUtils.mainValveOpen)
 
     def test_rpi_main_valve_control(self):

@@ -75,7 +75,7 @@ COOL_VALVE_90_FROM_CLOSED_TO_CLOSED_STEPS = 24
 
 WATER_VALVE_POSITIONS = (0, 90, 100)  # 0=fully closed, 90=90% closed (small opening), 100=fully open
 VALVE_STEP_DELAY = 0.001
-VALVE_MULTI_STAGE_DELAY = 1.0  # Seconds to stop after fully opening before closing when closing from 90%
+VALVE_MULTI_STAGE_DELAY = 1.0  # Seconds to stop after fully opening before moving to the second stage (90%->100%->0% and 0%->100%->90%)
 
 # Water source valve pin
 sourceValvePin = 8
@@ -1016,8 +1016,8 @@ def _compute_water_valve_move(valve: str, current_pos: int, target_pos: int, ori
     Compute a single (direction, steps, new_origin_90) step move for a heating or cooling
     stepper valve between positions {0 (closed), 90 (90% closed), 100 (fully open)}.
 
-    Note: Multi-stage transitions (specifically 90% closed -> fully closed, which opens
-    fully to 100% first and then closes fully to 0%) are expanded by `_compute_water_valve_moves`.
+    Note: Multi-stage transitions (90% closed -> fully closed via 100%, and
+    fully closed -> 90% closed / 10% open via 100%) are expanded by `_compute_water_valve_moves`.
     """
     if current_pos == target_pos:
         return None, 0, origin_90
@@ -1071,8 +1071,9 @@ def _compute_water_valve_moves(valve: str, current_pos: int, target_pos: int, or
     and final 90%-origin for moving a heating or cooling stepper valve between
     positions {0 (closed), 90 (90% closed), 100 (fully open)}.
 
-    When transitioning from 90% closed to fully closed (90 -> 0), the valve is first opened
-    fully (90 -> 100) and then closed fully (100 -> 0) to ensure it closes completely.
+    Multi-stage transitions via fully open (100%):
+    - 90% closed -> fully closed (90 -> 0): opens fully (90 -> 100) then closes fully (100 -> 0).
+    - fully closed -> 90% closed / 10% open (0 -> 90): opens fully (0 -> 100) then moves to 90% closed (100 -> 90).
     """
     if current_pos == target_pos:
         return [], origin_90
@@ -1083,6 +1084,14 @@ def _compute_water_valve_moves(valve: str, current_pos: int, target_pos: int, or
         return [
             (90, 100, open_dir, open_steps),
             (100, 0, close_dir, close_steps),
+        ], new_origin
+
+    if current_pos == 0 and target_pos == 90:
+        open_dir, open_steps, _ = _compute_water_valve_move(valve, 0, 100, None)
+        close_dir, close_steps, new_origin = _compute_water_valve_move(valve, 100, 90, None)
+        return [
+            (0, 100, open_dir, open_steps),
+            (100, 90, close_dir, close_steps),
         ], new_origin
 
     direction, steps, new_origin = _compute_water_valve_move(valve, current_pos, target_pos, origin_90)
