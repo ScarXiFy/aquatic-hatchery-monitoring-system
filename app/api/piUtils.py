@@ -130,8 +130,8 @@ except ImportError:
 
 CW = GPIO.HIGH if isRpiPresent else 1
 CCW = GPIO.LOW if isRpiPresent else 0
-HEAT_VALVE_CLOSE_DIR = GPIO.HIGH if isRpiPresent else 1   # dir=1 to close heat valve
-HEAT_VALVE_OPEN_DIR = GPIO.LOW if isRpiPresent else 0     # dir=0 to open heat valve
+HEAT_VALVE_CLOSE_DIR = GPIO.LOW if isRpiPresent else 0   # dir=1 to close heat valve
+HEAT_VALVE_OPEN_DIR = GPIO.HIGH if isRpiPresent else 1     # dir=0 to open heat valve
 COOL_VALVE_OPEN_DIR = GPIO.HIGH if isRpiPresent else 1    # dir=1 to open cooling valve
 COOL_VALVE_CLOSE_DIR = GPIO.LOW if isRpiPresent else 0    # dir=0 to close cooling valve
 MOTOR_ENABLE = GPIO.LOW if isRpiPresent else 0
