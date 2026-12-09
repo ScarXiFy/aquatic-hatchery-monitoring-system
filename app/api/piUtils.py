@@ -5,9 +5,8 @@ import time
 import logging
 import threading
 
-# Timing configuration for mixing, startup priming, and water pump refill cycles
+# Timing configuration for mixing and water pump refill cycles
 MIXER_SHUTDOWN_DELAY = 10.0          # Run-on time in seconds for mixer after cooling/heating stops
-STARTUP_PUMP_DURATION = 100.0        # Seconds (2m 15s) cooling & heating pumps run during initial startup
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
 PUMP_REFILL_DURATION = 75.0          # Seconds (1m 30s) refill pump runs after 50s valve open
 VALVE_90_PUMP_INTERVAL = 200.0       # Seconds (2.5m) valves stay at 90% closed before topping up tanks
@@ -167,7 +166,6 @@ _active_temp_control_mode = None  # None, "heating", "cooling", or "stable"
 
 # Initial startup & full adjustment phase state
 STARTUP_PHASE_IDLE = "idle"
-STARTUP_PHASE_PRIMING = "priming"
 STARTUP_PHASE_HEATING_TANK_ADJUST = "heating_tank_adjust"
 STARTUP_PHASE_MAIN_ADJUST = "main_adjust"
 STARTUP_PHASE_RUNNING = "running"
@@ -176,8 +174,6 @@ startupPhase = STARTUP_PHASE_IDLE
 _startup_heating_tank_ready = False
 _startup_main_temp_ready = False
 _startup_do_ready = False
-_startup_pump_timer = None
-_startup_priming_deadline = None
 
 # 50-second valve-open / tank-refill cycle state
 _valve_open_timer = None
@@ -440,10 +436,9 @@ setCoolingPump = setDummyCoolingPump
 
 
 def cancel_pump_timers():
-    """Cancel any pending startup priming, valve-open/refill cycle, 90%-closed top-up, or water pump timers."""
+    """Cancel any pending valve-open/refill cycle, 90%-closed top-up, or water pump timers."""
     global _heating_pump_start_timer, _heating_pump_stop_timer
     global _cooling_pump_start_timer, _cooling_pump_stop_timer
-    global _startup_pump_timer, _startup_priming_deadline
     global _valve_open_timer, _valve_refill_timer
     global _valve_open_cycle_target, _valve_open_refill_active, _valve_refill_active
     global _valve_open_deadline, _valve_refill_deadline
@@ -455,7 +450,6 @@ def cancel_pump_timers():
             "_heating_pump_stop_timer",
             "_cooling_pump_start_timer",
             "_cooling_pump_stop_timer",
-            "_startup_pump_timer",
             "_valve_open_timer",
             "_valve_refill_timer",
             "_valve_90_wait_timer",
@@ -468,7 +462,6 @@ def cancel_pump_timers():
                 except Exception:
                     pass
                 globals()[attr] = None
-        _startup_priming_deadline = None
         _valve_open_cycle_target = None
         _valve_open_refill_active = False
         _valve_refill_active = None
@@ -511,13 +504,11 @@ def _stop_valve_90_pump_cycle(stop_pumps: bool = True):
                 not _heating_pump_cooldown_active
                 and _valve_refill_active != "heating"
                 and not _valve_open_refill_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 heatingPump(False)
             if (
                 _valve_refill_active != "cooling"
                 and not _valve_open_refill_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 coolingPump(False)
 
@@ -644,13 +635,11 @@ def _cancel_valve_open_timer(stop_pumps: bool = True):
                 not _heating_pump_cooldown_active
                 and _valve_refill_active != "heating"
                 and not _valve_90_pump_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 heatingPump(False)
             if (
                 _valve_refill_active != "cooling"
                 and not _valve_90_pump_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 coolingPump(False)
 
@@ -696,13 +685,11 @@ def _stop_valve_cycle(mode: str = None, stop_refill: bool = True):
                 not _heating_pump_cooldown_active
                 and _valve_refill_active != "heating"
                 and not _valve_90_pump_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 heatingPump(False)
             if (
                 _valve_refill_active != "cooling"
                 and not _valve_90_pump_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 coolingPump(False)
 
@@ -838,13 +825,11 @@ def _ensure_valve_open_cycle(mode: str, duration: float = None, run_pumps_during
                 not _heating_pump_cooldown_active
                 and _valve_refill_active != "heating"
                 and not _valve_90_pump_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 heatingPump(False)
             if (
                 _valve_refill_active != "cooling"
                 and not _valve_90_pump_active
-                and startupPhase != STARTUP_PHASE_PRIMING
             ):
                 coolingPump(False)
         _valve_open_timer = threading.Timer(wait_secs, _on_valve_open_timeout, args=(mode,))
@@ -1949,15 +1934,7 @@ def set_heating_tank_setpoint(setpoint: float):
     _heating_tank_consecutive_at_or_above = 0
     _heating_tank_consecutive_optimal = 0
     _heating_tank_consecutive_high = 0
-    if startupPhase == STARTUP_PHASE_PRIMING:
-        # During initial startup priming, record the new setpoint without triggering heater/cooler/cooldown pump
-        _heating_tank_setpoint_just_set = False
-        if heaterActive:
-            _set_heater_relay(False)
-        if peltiersActive:
-            _set_peltiers_relay(False)
-    else:
-        _heating_tank_setpoint_just_set = True
+    _heating_tank_setpoint_just_set = True
     print(f"[CONTROL] Heating tank setpoint updated -> {heatingTankSetpoint:.2f}C")
 
 
@@ -1991,18 +1968,6 @@ def applyHeatingTankControl(
     if maintenanceModeActive:
         return
 
-    if startupPhase == STARTUP_PHASE_PRIMING:
-        # Never activate heater or cooldown pump while initial startup priming pumps are still running
-        _track_heating_tank_sensor_na(heating_tank_temp, consecutive_required=consecutive_required)
-        _heating_tank_consecutive_low = 0
-        _heating_tank_consecutive_at_or_above = 0
-        _heating_tank_consecutive_optimal = 0
-        _heating_tank_consecutive_high = 0
-        _heating_tank_setpoint_just_set = False
-        if heaterActive:
-            _set_heater_relay(False)
-        return
-
     if setpoint is not None:
         try:
             heatingTankSetpoint = float(setpoint)
@@ -2028,7 +1993,6 @@ def applyHeatingTankControl(
                     _valve_refill_active != "heating"
                     and not _valve_90_pump_active
                     and not _valve_open_refill_active
-                    and startupPhase != STARTUP_PHASE_PRIMING
                 ):
                     heatingPump(False)
         _set_heater_relay(False)
@@ -2052,7 +2016,7 @@ def applyHeatingTankControl(
         if _heating_pump_cooldown_active:
             with _pump_lock:
                 _heating_pump_cooldown_active = False
-                if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active and startupPhase != STARTUP_PHASE_PRIMING:
+                if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active:
                     heatingPump(False)
         if _heating_tank_consecutive_low >= consecutive_required or heaterActive:
             if not heaterActive:
@@ -2103,7 +2067,7 @@ def applyHeatingTankControl(
                 if _heating_pump_cooldown_active:
                     with _pump_lock:
                         _heating_pump_cooldown_active = False
-                        if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active and startupPhase != STARTUP_PHASE_PRIMING:
+                        if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active:
                             heatingPump(False)
                     print(
                         f"[CONTROL] Heating tank setpoint met ({temp_val}C <= {target}C) - deactivating heating tank water pump"
@@ -2113,7 +2077,7 @@ def applyHeatingTankControl(
             if temp_val <= target_rounded:
                 with _pump_lock:
                     _heating_pump_cooldown_active = False
-                    if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active and startupPhase != STARTUP_PHASE_PRIMING:
+                    if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active:
                         heatingPump(False)
                 print(
                     f"[CONTROL] Heating tank setpoint met ({temp_val}C <= {target}C) - deactivating heating tank water pump"
@@ -2168,17 +2132,6 @@ def applyTemperatureControl(
     # Mixer is always enabled during normal operation
     if not mixerActive:
         mixer(True)
-
-    if startupPhase == STARTUP_PHASE_PRIMING:
-        # Never activate cooling/heating systems or open valves while initial startup priming pumps are running
-        _track_main_temp_sensor_na(temperature, consecutive_required=consecutive_required)
-        _temp_consecutive_high = 0
-        _temp_consecutive_low = 0
-        if heaterActive:
-            _set_heater_relay(False)
-        if peltiersActive:
-            _set_peltiers_relay(False)
-        return
 
     if _track_main_temp_sensor_na(temperature, consecutive_required=consecutive_required):
         _temp_consecutive_high = 0
@@ -2418,9 +2371,8 @@ def applyTemperatureControl(
 # ---------------------------------------------------------------------------
 
 def is_startup_adjusting() -> bool:
-    """Return True while the initial startup priming or full adjustment phase is still in progress."""
+    """Return True while the initial startup full adjustment phase is still in progress."""
     return startupPhase in (
-        STARTUP_PHASE_PRIMING,
         STARTUP_PHASE_HEATING_TANK_ADJUST,
         STARTUP_PHASE_MAIN_ADJUST,
     )
@@ -2437,50 +2389,21 @@ def get_startup_state() -> dict:
     }
 
 
-def _finish_startup_priming():
-    """
-    Completes the 2m 15s (135s) initial pump priming phase:
-    - Turns OFF both heating and cooling pumps.
-    - Activates the cooling system (all 8 peltiers, always ON) and enables
-      3-consecutive-reading sensor-based heating tank control.
-    - Enters STARTUP_PHASE_HEATING_TANK_ADJUST so the heating tank reaches the
-      user setpoint BEFORE either the heating or cooling valve opens.
-    """
-    global startupPhase, _startup_pump_timer, _startup_priming_deadline, _peltiers_always_on
-    with _pump_lock:
-        if maintenanceModeActive or startupPhase != STARTUP_PHASE_PRIMING:
-            return
-        _startup_pump_timer = None
-        _startup_priming_deadline = None
-
-        heatingPump(False)
-        coolingPump(False)
-
-        _peltiers_always_on = True
-        _set_peltiers_relay(True)
-
-        startupPhase = STARTUP_PHASE_HEATING_TANK_ADJUST
-        print(
-            f"[STARTUP] Initial {STARTUP_PUMP_DURATION}s pump priming complete - pumps OFF, "
-            "cooling system (8 peltiers) activated (always ON), heating tank sensor control activated. "
-            "Waiting for heating tank to reach user setpoint before opening heating/cooling valves."
-        )
-
-
 def begin_initial_startup(app=None):
     """
-    Start the main program initial startup sequence before automated control begins:
-    1. Close both heating and cooling valves (0%) so neither opens before heating tank reaches setpoint.
-    2. Turn OFF heater & peltiers and enable BOTH cooling and heating pumps for 2 minutes 15 seconds (135s).
-    3. After 135s, turn both pumps OFF, activate cooling system (always ON) & sensor-based heater control
-       (3 consecutive readings for activation/deactivation), and begin the adjustment phase.
-    4. Heating tank must reach user setpoint FIRST before either heating or cooling valve opens
+    Start the main program initial startup sequence after exiting initial maintenance mode:
+    1. Ensure both heating and cooling pumps are OFF (no automatic startup tank refill —
+       users confirm tanks are manually refilled during initial maintenance mode).
+    2. Close both heating and cooling valves (0%) so neither opens before heating tank reaches setpoint.
+    3. Keep mixer enabled, activate cooling system (all 8 peltiers, always ON), and enter
+       STARTUP_PHASE_HEATING_TANK_ADJUST so sensor-based heating tank control brings the
+       heating tank to the user setpoint FIRST before either heating or cooling valve opens
        (even if the main tank requires cooling).
-    5. Once heating tank, main tank temperature, and dissolved oxygen are all fully adjusted,
+    4. Once heating tank, main tank temperature, and dissolved oxygen are all fully adjusted,
        transition to normal automated operation (STARTUP_PHASE_RUNNING).
     """
     global startupPhase, _startup_heating_tank_ready, _startup_main_temp_ready, _startup_do_ready
-    global _startup_pump_timer, _startup_priming_deadline, _peltiers_always_on, heatingTankSetpoint
+    global _peltiers_always_on, heatingTankSetpoint
 
     def _load_setpoint():
         global heatingTankSetpoint
@@ -2503,36 +2426,34 @@ def begin_initial_startup(app=None):
 
     with _pump_lock:
         reset_temperature_control_state(preserve_valve_positions=True)
-        _peltiers_always_on = False
         _set_heater_relay(False)
-        _set_peltiers_relay(False)
         heatingSystem(False)
         coolingSystem(False)
+        heatingPump(False)
+        coolingPump(False)
 
         # Ensure mixer is always enabled during normal operation
         if not mixerActive:
             mixer(True)
 
-        # Ensure both heating and cooling valves are fully closed during priming & heating tank warmup
+        # Ensure both heating and cooling valves are fully closed during heating tank warmup
         setHeatingValvePosition(0)
         setCoolingValvePosition(0)
 
-        startupPhase = STARTUP_PHASE_PRIMING
+        # Activate cooling system (all 8 peltiers, always ON) immediately without startup tank refill
+        _peltiers_always_on = True
+        _set_peltiers_relay(True)
+
+        startupPhase = STARTUP_PHASE_HEATING_TANK_ADJUST
         _startup_heating_tank_ready = False
         _startup_main_temp_ready = False
         _startup_do_ready = False
 
-        # Enable both heating and cooling pumps for 2 minutes 15 seconds (135s)
-        heatingPump(True)
-        coolingPump(True)
-
-        _startup_priming_deadline = time.monotonic() + STARTUP_PUMP_DURATION
-        _startup_pump_timer = threading.Timer(STARTUP_PUMP_DURATION, _finish_startup_priming)
-        _startup_pump_timer.daemon = True
-        _startup_pump_timer.start()
         print(
-            f"[STARTUP] Initial startup begun - heating & cooling valves closed (0%), "
-            f"heating & cooling pumps ON for {STARTUP_PUMP_DURATION}s (2m 15s)"
+            "[STARTUP] Initial startup begun (no automatic startup tank refill) - "
+            "heating & cooling valves closed (0%), pumps OFF, "
+            "cooling system (8 peltiers) activated (always ON), heating tank sensor control activated. "
+            "Waiting for heating tank to reach user setpoint before opening heating/cooling valves."
         )
 
 
@@ -2547,11 +2468,10 @@ def run_automated_control_cycle(
 ):
     """
     Unified control tick called by the main sensor loop:
-    - During STARTUP_PHASE_PRIMING: waits for 2m 15s pump fill to finish; keeps valves closed & thermal systems off.
     - During STARTUP_PHASE_HEATING_TANK_ADJUST: keeps cooling system (peltiers) ON and runs 3-reading
       heating tank sensor control + DO adjustment while keeping BOTH heating and cooling valves CLOSED (0%)
-      until the heating tank reaches the user setpoint (3 consecutive readings >= setpoint).
-    - During STARTUP_PHASE_MAIN_ADJUST: heating tank is ready -> adjusts main tank temperature (with 50s/135s
+      until the heating tank reaches the user setpoint (3 consecutive readings >= setpoint - 1.0C).
+    - During STARTUP_PHASE_MAIN_ADJUST: heating tank is ready -> adjusts main tank temperature (with 50s/refill
       valve-pump refill cycles and 90%-closed stabilization) and DO while maintaining the heating tank,
       until all parameters have fully reached their setpoints.
     - During STARTUP_PHASE_RUNNING (or IDLE): runs full automated parameter control.
@@ -2564,25 +2484,6 @@ def run_automated_control_cycle(
     # Ensure mixer remains always enabled throughout normal operation
     if not mixerActive:
         mixer(True)
-
-    if startupPhase == STARTUP_PHASE_PRIMING:
-        # Keep all temperature systems (heater & peltier cooler) strictly OFF while initial refill pumps are running
-        _track_heating_tank_sensor_na(heating_tank_temp)
-        _track_main_temp_sensor_na(temperature)
-        if heaterActive:
-            _set_heater_relay(False)
-        if peltiersActive:
-            _set_peltiers_relay(False)
-        # Dissolved oxygen is independent of the heating/cooling tanks and can adjust even while priming/warming up
-        if do_level is not None and do_setpoint is not None:
-            applyDissolvedOxygenControl(do_level, do_setpoint)
-            if abs(round(float(do_level) - float(do_setpoint), 4)) <= DO_TOLERANCE:
-                _startup_do_ready = True
-        with _pump_lock:
-            if _startup_priming_deadline is not None and time.monotonic() >= _startup_priming_deadline:
-                _finish_startup_priming()
-            else:
-                return
 
     if startupPhase == STARTUP_PHASE_HEATING_TANK_ADJUST:
         # Ensure cooling system (peltiers) stays always activated and valves remain CLOSED until heating tank is adjusted
@@ -3039,8 +2940,9 @@ def get_thermal_indicator_state() -> dict:
 def begin_startup_maintenance_mode(app=None) -> dict:
     """
     Place the system in initial maintenance mode on boot so the maintenance modal is
-    displayed first, with both aerator solenoid valves closed by default.
-    Normal startup operation (priming, automated control, always-on mixer)
+    displayed first, with both aerator solenoid valves closed by default, allowing the
+    user to ensure the water tanks are refilled before returning to normal mode.
+    Normal startup operation (heating tank warmup, automated control, always-on mixer)
     begins once the user presses 'Return to Normal Mode' (exit_maintenance_mode).
     """
     global _startup_maintenance_pending, _startup_app_ref
@@ -3271,7 +3173,7 @@ def enter_maintenance_mode() -> dict:
     """
     Enter isolated maintenance mode:
     - Snapshots all normal-mode hardware and automated control states.
-    - Cancels pending automated timers (mixer shutdown, pump start/stop, startup priming, refill cycle) so they do not fire.
+    - Cancels pending automated timers (mixer shutdown, pump start/stop, refill cycle) so they do not fire.
     - Pauses automated control loops until exit_maintenance_mode() is called.
     Idempotent if already in maintenance mode (preserves original normal-mode snapshot).
     """
@@ -3281,11 +3183,6 @@ def enter_maintenance_mode() -> dict:
             return get_maintenance_state()
 
         now = time.monotonic()
-        paused_priming_remaining = (
-            max(0.0, _startup_priming_deadline - now)
-            if (startupPhase == STARTUP_PHASE_PRIMING and _startup_priming_deadline is not None)
-            else None
-        )
         paused_valve_open_target = _valve_open_cycle_target
         paused_valve_open_refill_active = bool(_valve_open_refill_active)
         paused_valve_open_remaining = (
@@ -3347,7 +3244,6 @@ def enter_maintenance_mode() -> dict:
             "_heating_disabled_by_mixing": bool(_heating_disabled_by_mixing),
             "_cooling_disabled_by_mixing": bool(_cooling_disabled_by_mixing),
             "_heating_pump_cooldown_active": bool(_heating_pump_cooldown_active),
-            "paused_priming_remaining": paused_priming_remaining,
             "paused_valve_open_target": paused_valve_open_target,
             "paused_valve_open_refill_active": paused_valve_open_refill_active,
             "paused_valve_open_remaining": paused_valve_open_remaining,
@@ -3381,7 +3277,6 @@ def exit_maintenance_mode() -> dict:
     global last_temp_system, _active_temp_control_mode
     global _heating_disabled_by_mixing, _cooling_disabled_by_mixing
     global _heating_pump_cooldown_active
-    global _startup_pump_timer, _startup_priming_deadline
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     global _valve_90_pump_stop_timer, _valve_90_pump_active, _valve_90_pump_stop_deadline
 
@@ -3449,7 +3344,6 @@ def exit_maintenance_mode() -> dict:
         _cooling_disabled_by_mixing = snapshot.get("_cooling_disabled_by_mixing", False)
         _heating_pump_cooldown_active = snapshot.get("_heating_pump_cooldown_active", False)
 
-        paused_priming = snapshot.get("paused_priming_remaining")
         paused_open_target = snapshot.get("paused_valve_open_target")
         paused_open_refill = snapshot.get("paused_valve_open_refill_active", False)
         paused_open_rem = snapshot.get("paused_valve_open_remaining")
@@ -3472,15 +3366,9 @@ def exit_maintenance_mode() -> dict:
             _emit_thermal_status_update()
             return get_maintenance_state()
 
-        # 8. Resume any paused startup priming, valve/refill, or 90%-closed top-up timers
+        # 8. Resume any paused valve/refill or 90%-closed top-up timers
         with _pump_lock:
-            if startupPhase == STARTUP_PHASE_PRIMING and paused_priming is not None:
-                rem = max(0.01, float(paused_priming))
-                _startup_priming_deadline = time.monotonic() + rem
-                _startup_pump_timer = threading.Timer(rem, _finish_startup_priming)
-                _startup_pump_timer.daemon = True
-                _startup_pump_timer.start()
-            elif not _main_temp_sensor_na_lockout and paused_refill_target is not None and paused_refill_rem is not None:
+            if not _main_temp_sensor_na_lockout and paused_refill_target is not None and paused_refill_rem is not None:
                 rem = max(0.01, float(paused_refill_rem))
                 _valve_refill_active = paused_refill_target
                 _valve_refill_deadline = time.monotonic() + rem

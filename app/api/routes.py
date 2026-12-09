@@ -48,7 +48,7 @@ def update_adjusting_state_for_reading(reading, targets=None):
     Updates server-side SETPOINT_ADJUSTING flags once a sensor reading reaches
     within the accepted optimal band of its setpoint (< 1.0°C for temperature
     and heating tank temperature, < 0.5 mg/L for dissolved oxygen).
-    While the initial startup priming/adjustment phase is running, keeps adjusting
+    While the initial startup adjustment phase is running, keeps adjusting
     flags aligned with startup completion so alarms stay suppressed until all
     parameters (including the heating tank temperature) are fully adjusted.
     """
@@ -298,9 +298,7 @@ def set_sliders():
         if prev_temp is None or float(prev_temp) != updates["temperature_setpoint"]:
             SETPOINT_UPDATED_AT["temperature"] = now_ms
             IS_SYSTEM_START["temperature"] = False
-            if piUtils.startupPhase == piUtils.STARTUP_PHASE_PRIMING:
-                SETPOINT_ADJUSTING["temperature"] = True
-            elif latest_reading and latest_reading.get("temperature") is not None:
+            if latest_reading and latest_reading.get("temperature") is not None:
                 SETPOINT_ADJUSTING["temperature"] = (
                     abs(float(latest_reading["temperature"]) - updates["temperature_setpoint"]) >= 1.0
                 )
@@ -311,9 +309,7 @@ def set_sliders():
         if prev_ht is None or float(prev_ht) != updates["heating_tank_setpoint"]:
             SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
             IS_SYSTEM_START["heating_tank_temperature"] = False
-            if piUtils.startupPhase == piUtils.STARTUP_PHASE_PRIMING:
-                SETPOINT_ADJUSTING["heating_tank_temperature"] = True
-            elif latest_reading and latest_reading.get("heating_tank_temperature") is not None:
+            if latest_reading and latest_reading.get("heating_tank_temperature") is not None:
                 SETPOINT_ADJUSTING["heating_tank_temperature"] = (
                     abs(float(latest_reading["heating_tank_temperature"]) - updates["heating_tank_setpoint"]) >= 1.0
                 )

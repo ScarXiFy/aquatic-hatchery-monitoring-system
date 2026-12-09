@@ -79,7 +79,6 @@ class TestHeatingTankAndPumps(unittest.TestCase):
         self.assertEqual(piUtils.heatingPumpPin, 11)
         self.assertEqual(piUtils.coolingPumpPin, 0)
 
-        self.assertEqual(piUtils.STARTUP_PUMP_DURATION, 135.0)
         self.assertEqual(piUtils.VALVE_OPEN_MAX_DURATION, 50.0)
         self.assertEqual(piUtils.PUMP_REFILL_DURATION, 90.0)
         self.assertEqual(piUtils.VALVE_90_PUMP_INTERVAL, 480.0)

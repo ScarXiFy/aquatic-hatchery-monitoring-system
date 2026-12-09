@@ -59,10 +59,14 @@
       topbarDot.hidden = !isActive;
     }
 
-    // Mode banner & master button
+    // Mode banner, startup refill reminder notice & master button
     const banner = getEl("maintenance-mode-banner");
     const bannerHeading = getEl("maintenance-banner-heading");
+    const startupNotice = getEl("maintenance-startup-refill-notice");
     const masterBtn = getEl("maintenance-mode-toggle-btn");
+    const confirmProceedBtn = getEl("maintenance-exit-confirm-proceed-btn");
+    const confirmCancelBtn = getEl("maintenance-exit-confirm-cancel-btn");
+    const isStartupMaint = Boolean(isActive && maintenanceState.startup_maintenance);
     if (banner) {
       banner.classList.toggle("is-active", isActive);
     }
@@ -71,12 +75,21 @@
         ? "Maintenance Mode Active"
         : "Normal Mode Active";
     }
+    if (startupNotice) {
+      startupNotice.hidden = !isStartupMaint;
+    }
     if (masterBtn) {
       masterBtn.textContent = isActive
         ? "Return to Normal Mode"
         : "Enable Maintenance Mode";
       masterBtn.classList.toggle("is-exit", isActive);
       masterBtn.disabled = requestInFlight;
+    }
+    if (confirmProceedBtn) {
+      confirmProceedBtn.disabled = requestInFlight;
+    }
+    if (confirmCancelBtn) {
+      confirmCancelBtn.disabled = requestInFlight;
     }
 
     // Controls grid lock state
@@ -183,6 +196,9 @@
     }
 
     // Once user presses Return to Normal Mode from initial startup maintenance mode, close the modal
+    if (!maintenanceState.active || !maintenanceState.startup_maintenance) {
+      closeExitConfirmModal(false);
+    }
     if (wasStartupMaintenance && !maintenanceState.active) {
       closeModal();
     }
@@ -199,9 +215,32 @@
     }
   }
 
-  async function toggleMaintenanceMode() {
+  function openExitConfirmModal() {
+    const confirmOverlay = getEl("maintenance-exit-confirm-overlay");
+    if (!confirmOverlay) return false;
+    confirmOverlay.hidden = false;
+    const cancelBtn = getEl("maintenance-exit-confirm-cancel-btn");
+    if (cancelBtn && typeof cancelBtn.focus === "function") {
+      cancelBtn.focus();
+    }
+    return true;
+  }
+
+  function closeExitConfirmModal(restoreFocus) {
+    const confirmOverlay = getEl("maintenance-exit-confirm-overlay");
+    if (confirmOverlay) {
+      confirmOverlay.hidden = true;
+    }
+    if (restoreFocus) {
+      const masterBtn = getEl("maintenance-mode-toggle-btn");
+      if (masterBtn && typeof masterBtn.focus === "function") {
+        masterBtn.focus();
+      }
+    }
+  }
+
+  async function performToggleMaintenanceMode(nextActive) {
     if (requestInFlight) return;
-    const nextActive = !maintenanceState.active;
     requestInFlight = true;
     renderState();
 
@@ -221,6 +260,29 @@
       requestInFlight = false;
       renderState();
     }
+  }
+
+  async function toggleMaintenanceMode() {
+    if (requestInFlight) return;
+    const nextActive = !maintenanceState.active;
+    if (!nextActive && isStartupMaintenance()) {
+      if (openExitConfirmModal()) {
+        return;
+      }
+      if (typeof window.confirm === "function") {
+        const confirmed = window.confirm(
+          "Have you ensured that the heating and cooling water tanks have been refilled? Click OK to return to Normal Mode."
+        );
+        if (!confirmed) return;
+      }
+    }
+    await performToggleMaintenanceMode(nextActive);
+  }
+
+  async function confirmExitStartupMaintenance() {
+    if (requestInFlight) return;
+    closeExitConfirmModal(false);
+    await performToggleMaintenanceMode(false);
   }
 
   async function setComponentState(component, state) {
@@ -258,6 +320,7 @@
   }
 
   function closeModal() {
+    closeExitConfirmModal(false);
     const overlay = getEl("maintenance-modal-overlay");
     if (!overlay) return;
     overlay.hidden = true;
@@ -279,6 +342,10 @@
     const doneBtn = getEl("maintenance-modal-done-btn");
     const overlay = getEl("maintenance-modal-overlay");
     const masterBtn = getEl("maintenance-mode-toggle-btn");
+    const confirmOverlay = getEl("maintenance-exit-confirm-overlay");
+    const confirmCloseBtn = getEl("maintenance-exit-confirm-close-btn");
+    const confirmCancelBtn = getEl("maintenance-exit-confirm-cancel-btn");
+    const confirmProceedBtn = getEl("maintenance-exit-confirm-proceed-btn");
 
     if (openBtn) {
       openBtn.addEventListener("click", openModal);
@@ -296,9 +363,31 @@
         }
       });
     }
+    if (confirmCloseBtn) {
+      confirmCloseBtn.addEventListener("click", () => closeExitConfirmModal(true));
+    }
+    if (confirmCancelBtn) {
+      confirmCancelBtn.addEventListener("click", () => closeExitConfirmModal(true));
+    }
+    if (confirmProceedBtn) {
+      confirmProceedBtn.addEventListener("click", confirmExitStartupMaintenance);
+    }
+    if (confirmOverlay) {
+      confirmOverlay.addEventListener("click", (e) => {
+        if (e.target === confirmOverlay) {
+          closeExitConfirmModal(true);
+        }
+      });
+    }
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && overlay && !overlay.hidden) {
-        closeModal();
+      if (e.key === "Escape") {
+        if (confirmOverlay && !confirmOverlay.hidden) {
+          closeExitConfirmModal(true);
+          return;
+        }
+        if (overlay && !overlay.hidden) {
+          closeModal();
+        }
       }
     });
 

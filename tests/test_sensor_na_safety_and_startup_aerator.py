@@ -124,12 +124,10 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
         piUtils.applyHeatingTankControl(heating_tank_temp=30.0, setpoint=40.0)
         self.assertTrue(piUtils.heaterActive)
 
-    def test_heating_tank_na_during_priming_locks_out_heater_before_warmup(self):
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 5.0
+    def test_heating_tank_na_during_startup_locks_out_heater(self):
         try:
             piUtils.begin_initial_startup(self.app)
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
 
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
@@ -144,14 +142,11 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
             self.assertTrue(piUtils.is_heating_tank_sensor_locked_out())
             self.assertFalse(piUtils.heaterActive)
 
-            # Finish priming -> heater must remain locked out and OFF
-            piUtils._finish_startup_priming()
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            # Heater must remain locked out and OFF
             piUtils._set_heater_relay(True)
             self.assertFalse(piUtils.heaterActive)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     # -------------------------------------------------------------------------
     # 2. MAIN TANK SENSOR 3 CONSECUTIVE N/A -> NO SIMULATED FALLBACK & CLOSE VALVES
@@ -323,8 +318,6 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
             self.assertTrue(piUtils.get_maintenance_state()["components"]["aerator_valve_2"])
 
             mock_gpio.output.reset_mock()
-            orig_startup = piUtils.STARTUP_PUMP_DURATION
-            piUtils.STARTUP_PUMP_DURATION = 5.0
             try:
                 piUtils.exit_maintenance_mode()
                 self.assertEqual(piUtils._dosvcounter, 0)
@@ -333,7 +326,6 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
                 mock_gpio.output.assert_any_call(piUtils.doSolenoidValve2, mock_gpio.HIGH)
             finally:
                 piUtils.cancel_pump_timers()
-                piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     def test_maintenance_js_default_aerator_valves_are_closed(self):
         js_code = (ROOT / "app" / "static" / "js" / "maintenance.js").read_text()

@@ -464,67 +464,44 @@ class TestStartupAndValveCycles(unittest.TestCase):
     # -------------------------------------------------------------------------
     # 2. INITIAL STARTUP SEQUENCE & FULL ADJUSTMENT PHASE
     # -------------------------------------------------------------------------
-    def test_initial_startup_priming_then_heating_tank_gate_before_main_tank_heating(self):
+    def test_initial_startup_skips_tank_refill_and_gates_main_tank_on_heating_tank(self):
         """
-        Verify complete initial startup lifecycle:
-        1. Both valves close (0%), heater/peltiers OFF, both heating & cooling pumps ON for STARTUP_PUMP_DURATION.
-        2. After priming finishes, both pumps turn OFF, cooling peltiers activate (ALWAYS ON),
-           heater activates after 3 consecutive low heating tank readings.
-        3. Even while main tank needs heating (24C vs 26C), heating valve MUST remain CLOSED (0%)
-           until heating tank reaches user setpoint (40C) for 3 consecutive readings (which also deactivates heater).
-        4. Once heating tank reaches setpoint, main tank heating valve opens (100%, cooling valve 0%).
+        Verify complete initial startup lifecycle without automatic startup tank refill:
+        1. Both valves close (0%), both heating & cooling pumps stay OFF, cooling peltiers
+           activate immediately (ALWAYS ON), and startup enters STARTUP_PHASE_HEATING_TANK_ADJUST directly.
+        2. Heater activates after 3 consecutive low heating tank readings.
+        3. Even while main tank needs heating (22C vs 26C), heating valve MUST remain CLOSED (0%)
+           until heating tank reaches optimal range (>= 39.0C for 40C setpoint) for 3 consecutive readings.
+        4. Once heating tank reaches optimal range, main tank heating valve opens (100%, cooling valve 0%).
         5. System remains in adjustment phase until heating tank, main tank temp, AND DO are all adjusted,
            then enters STARTUP_PHASE_RUNNING with both valves at 90% closed and peltiers still ON.
         """
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 0.08
         try:
-            # Start with cooling valve open (default) to verify startup closes it
+            # Start with cooling valve open (default) and pumps ON to verify startup closes valves & turns pumps OFF
             piUtils.coolingValveOpen = True
             piUtils.coolingValvePosition = 100
             piUtils._last_synced_cooling_valve_open = True
             piUtils.heatingValveOpen = False
             piUtils.heatingValvePosition = 0
             piUtils._last_synced_heating_valve_open = False
+            piUtils.heatingPump(True)
+            piUtils.coolingPump(True)
 
             piUtils.begin_initial_startup(self.app)
 
-            # Phase 1: Priming
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
+            # Enters HEATING_TANK_ADJUST directly (no startup tank refill/priming)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
             self.assertTrue(piUtils.is_startup_adjusting())
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-            self.assertFalse(piUtils.heaterActive)
-            self.assertFalse(piUtils.peltiersActive)
-
-            # Control ticks during priming must NOT open valves or activate heater/peltiers
-            piUtils.run_automated_control_cycle(
-                temperature=22.0,
-                temp_setpoint=26.0,
-                secondary_temp=22.0,
-                heating_tank_temp=25.0,
-                heating_tank_setpoint=40.0,
-                do_level=5.0,
-                do_setpoint=7.2,
-            )
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertFalse(piUtils.heaterActive)
-            self.assertFalse(piUtils.peltiersActive)
-
-            # Wait for 2m 15s (shortened to 80ms) priming to finish
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.startupPhase == piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST, timeout=0.4)
-            )
             self.assertFalse(piUtils.heatingPumpActive)
             self.assertFalse(piUtils.coolingPumpActive)
+            self.assertFalse(piUtils.heaterActive)
             self.assertTrue(piUtils.peltiersActive)
             self.assertTrue(piUtils._peltiers_always_on)
 
-            # Phase 2: Heating tank adjusts first (3 consecutive low readings turn heater ON)
-            for i in range(2):
+            # Heating tank adjusts first (3 consecutive low readings turn heater ON)
+            for _ in range(2):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
@@ -638,7 +615,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertTrue(piUtils._startup_heating_tank_ready)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
 
-            # Phase 3: Main tank needs heating (3 readings -> opens heating valve 100%, cooling valve 0%)
+            # Main tank needs heating (3 readings -> opens heating valve 100%, cooling valve 0%)
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
@@ -696,22 +673,19 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertTrue(piUtils.peltiersActive)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     def test_initial_startup_cooling_main_tank_still_waits_for_heating_tank(self):
         """
-        Even though the cooling system (8 peltiers) is ALWAYS activated after priming,
+        Even though the cooling system (8 peltiers) is ALWAYS activated on startup,
         if the main tank requires cooling during initial adjustment, the cooling valve
         MUST still wait (stay CLOSED 0%) until the heating tank reaches its user setpoint.
         """
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 0.05
         try:
             piUtils.begin_initial_startup(self.app)
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.startupPhase == piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST, timeout=0.3)
-            )
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
             self.assertTrue(piUtils.peltiersActive)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
 
             # Main tank is very hot (31C vs 26C setpoint), heating tank still cold (28C vs 40C)
             for _ in range(5):
@@ -757,7 +731,6 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.heatingValvePosition, 0)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     # -------------------------------------------------------------------------
     # 3. 50s VALVE-OPEN -> CLOSE -> 2m 15s REFILL -> REOPEN REPEAT & STABILIZATION
@@ -1088,25 +1061,25 @@ class TestStartupAndValveCycles(unittest.TestCase):
         self.assertFalse(piUtils.heaterActive)
 
     # -------------------------------------------------------------------------
-    # 4b. DO ADJUSTMENT DURING PRIMING & HEATING TANK WARMUP + 8m/1.5m 90% PUMP CYCLE
+    # 4b. DO ADJUSTMENT DURING HEATING TANK WARMUP + 90% PUMP CYCLE
     # -------------------------------------------------------------------------
     def test_do_adjusts_even_while_heating_tank_has_not_finished_adjusting(self):
         """
-        Dissolved oxygen control must run immediately during startup priming and while
+        Dissolved oxygen control must run immediately during startup while
         the heating tank temperature is still adjusting, even though heating/cooling valves
         remain closed until the heating tank reaches its setpoint.
         """
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 0.25
         try:
             piUtils.setDoSolenoidValveCount(0)
             piUtils.doBleedValve(100.0)
             piUtils._last_do_trig_time = 0.0
 
             piUtils.begin_initial_startup(self.app)
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
 
-            # Low DO (6.0 vs 7.2) during priming -> DO solenoid opens & bleed closes 50%,
+            # Low DO (6.0 vs 7.2) while heating tank is warming up -> DO solenoid opens & bleed closes 50%,
             # while heating/cooling valves remain closed (0%)
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
@@ -1122,10 +1095,6 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
 
-            # Wait for priming to end -> enters HEATING_TANK_ADJUST (heating tank still cold at 28C)
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.startupPhase == piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST, timeout=0.6)
-            )
             piUtils._last_do_trig_time = 0.0
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
@@ -1159,7 +1128,6 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     def test_valves_at_90_percent_for_8_minutes_enable_pumps_for_1_5_minutes_then_turn_off(self):
         """
@@ -1222,61 +1190,31 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
             piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
 
-    def test_adjusting_setpoint_during_initial_priming_never_activates_heater_or_cooler(self):
+    def test_adjusting_setpoint_during_initial_startup_keeps_valves_closed_and_pumps_off(self):
         """
-        While initial startup refill pumps are still ON (STARTUP_PHASE_PRIMING),
-        adjusting the temperature or heating tank setpoint (via API or direct calls)
-        must NOT activate the heater, peltier cooler, or open heating/cooling valves.
+        During initial startup heating tank adjustment (no startup tank refill),
+        adjusting the temperature or heating tank setpoint via API updates the setpoint,
+        keeps both pumps OFF and valves CLOSED (0%) until the heating tank reaches setpoint,
+        and allows the heater to activate after 3 consecutive low readings.
         """
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 0.25
         try:
             client = self.app.test_client()
             piUtils.begin_initial_startup(self.app)
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
             self.assertFalse(piUtils.heaterActive)
-            self.assertFalse(piUtils.peltiersActive)
+            self.assertTrue(piUtils.peltiersActive)
 
-            # User adjusts setpoints via web API during initial refill
+            # User adjusts setpoints via web API during startup heating tank adjustment
             res = client.post(
                 "/api/controls/sliders",
                 json={"temperature_setpoint": 25.0, "heating_tank_setpoint": 38.0},
             )
             self.assertEqual(res.status_code, 200)
             self.assertEqual(piUtils.heatingTankSetpoint, 38.0)
-            self.assertFalse(piUtils._heating_tank_setpoint_just_set)
-            self.assertTrue(res.get_json()["adjusting_state"]["temperature"])
-            self.assertTrue(res.get_json()["adjusting_state"]["heating_tank_temperature"])
 
-            # Repeated low/high sensor readings and direct control calls during priming must keep heater & cooler OFF
-            for _ in range(5):
-                piUtils.applyHeatingTankControl(25.0, setpoint=38.0)
-                piUtils.applyTemperatureControl(32.0, 25.0, secondary_temp=30.0)
-                piUtils.run_automated_control_cycle(
-                    temperature=32.0,
-                    temp_setpoint=25.0,
-                    secondary_temp=30.0,
-                    heating_tank_temp=25.0,
-                    heating_tank_setpoint=38.0,
-                    do_level=7.2,
-                    do_setpoint=7.2,
-                )
-                self.assertFalse(piUtils.heaterActive)
-                self.assertFalse(piUtils.peltiersActive)
-                self.assertFalse(piUtils.coolingSystemActive)
-                self.assertFalse(piUtils.heatingSystemActive)
-                self.assertEqual(piUtils.heatingValvePosition, 0)
-                self.assertEqual(piUtils.coolingValvePosition, 0)
-
-            # Once priming finishes, pumps turn OFF and peltiers activate; heater activates after 3 low readings
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.startupPhase == piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST, timeout=0.6)
-            )
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-            self.assertTrue(piUtils.peltiersActive)
+            # 3 low readings activate heater while keeping heating/cooling valves CLOSED and pumps OFF
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
                     temperature=32.0,
@@ -1288,9 +1226,13 @@ class TestStartupAndValveCycles(unittest.TestCase):
                     do_setpoint=7.2,
                 )
             self.assertTrue(piUtils.heaterActive)
+            self.assertTrue(piUtils.peltiersActive)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertEqual(piUtils.coolingValvePosition, 0)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     # -------------------------------------------------------------------------
     # 5. MAINTENANCE MODE JS PERCENTAGE VALVE CONTROLS

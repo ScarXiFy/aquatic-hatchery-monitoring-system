@@ -44,8 +44,6 @@ class TestMixerIndicatorsNAAndStartupMaintenance(unittest.TestCase):
     # 1. MIXER ALWAYS ENABLED
     # -------------------------------------------------------------------------
     def test_mixer_always_enabled_during_startup_and_normal_operation(self):
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 5.0
         try:
             self.assertFalse(piUtils.mixerActive)
             piUtils.begin_initial_startup(self.app)
@@ -75,7 +73,6 @@ class TestMixerIndicatorsNAAndStartupMaintenance(unittest.TestCase):
             self.assertIsNone(piUtils._mixer_timer)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
     # -------------------------------------------------------------------------
     # 2. HEATER (H) & PELTIER COOLER (C) INDICATORS
@@ -391,15 +388,13 @@ console.log(JSON.stringify({ afterSensorUpdate, afterThermalEvent }));
     # 4. INITIAL STARTUP IN MAINTENANCE MODE WITH MODAL -> RETURN TO NORMAL MODE
     # -------------------------------------------------------------------------
     def test_startup_initializes_in_maintenance_mode_and_starts_normal_operation_on_exit(self):
-        orig_startup = piUtils.STARTUP_PUMP_DURATION
-        piUtils.STARTUP_PUMP_DURATION = 5.0
         try:
             state = piUtils.initialize_system_for_startup(self.app)
             self.assertTrue(state["active"])
             self.assertTrue(state["startup_maintenance"])
             self.assertTrue(piUtils.is_maintenance_mode())
             self.assertTrue(piUtils.is_startup_maintenance_pending())
-            # Usual startup priming must NOT have begun yet
+            # Startup sequence must NOT have begun yet
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_IDLE)
             self.assertFalse(piUtils.heatingPumpActive)
             self.assertFalse(piUtils.coolingPumpActive)
@@ -411,24 +406,30 @@ console.log(JSON.stringify({ afterSensorUpdate, afterThermalEvent }));
             self.assertTrue(data["active"])
             self.assertTrue(data["startup_maintenance"])
 
-            # Pressing "Return to Normal Mode" via API starts usual operation (priming + mixer always on)
+            # User manually turns ON both pumps in initial maintenance mode to refill tanks
+            self.client.post("/api/maintenance/component", json={"component": "heating_pump", "state": True})
+            self.client.post("/api/maintenance/component", json={"component": "cooling_pump", "state": True})
+
+            # Pressing "Return to Normal Mode" via API reverts manual pumps to OFF and starts normal operation
+            # directly in HEATING_TANK_ADJUST (NO automatic startup tank refill)
             res_exit = self.client.post("/api/maintenance/mode", json={"active": False})
             self.assertEqual(res_exit.status_code, 200)
             exit_data = res_exit.get_json()
             self.assertFalse(exit_data["active"])
             self.assertFalse(exit_data["startup_maintenance"])
             self.assertFalse(piUtils.is_startup_maintenance_pending())
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_PRIMING)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertFalse(piUtils.coolingPumpActive)
+            self.assertTrue(piUtils.peltiersActive)
+            self.assertTrue(piUtils._peltiers_always_on)
             self.assertTrue(piUtils.mixerActive)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
         finally:
             piUtils.cancel_pump_timers()
-            piUtils.STARTUP_PUMP_DURATION = orig_startup
 
-    def test_maintenance_js_auto_opens_modal_on_startup_and_closes_on_return_to_normal_mode(self):
+    def test_maintenance_js_auto_opens_modal_on_startup_shows_refill_notice_and_requires_confirmation(self):
         js_script = r"""
 const fs = require("fs");
 const vm = require("vm");
@@ -444,15 +445,29 @@ function makeClassList() {
   };
 }
 
-const listeners = {};
-const overlay = { hidden: true, addEventListener: () => {} };
-const masterBtn = {
-  textContent: "",
-  disabled: false,
-  classList: makeClassList(),
-  addEventListener: (ev, fn) => { listeners[ev] = fn; },
-};
+function makeButton() {
+  const listeners = {};
+  return {
+    textContent: "",
+    disabled: false,
+    focused: false,
+    classList: makeClassList(),
+    focus() { this.focused = true; },
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    click() { if (listeners.click) return listeners.click(); },
+  };
+}
 
+const docListeners = {};
+const overlay = { hidden: true, addEventListener: () => {} };
+const startupNotice = { hidden: true };
+const confirmOverlay = { hidden: true, addEventListener: () => {} };
+const masterBtn = makeButton();
+const confirmCancelBtn = makeButton();
+const confirmCloseBtn = makeButton();
+const confirmProceedBtn = makeButton();
+
+let modePostCalls = [];
 const fetchMock = async (url, opts) => {
   if (url === "/api/maintenance" && !opts) {
     return {
@@ -466,28 +481,37 @@ const fetchMock = async (url, opts) => {
   }
   if (url === "/api/maintenance/mode" && opts && opts.method === "POST") {
     const body = JSON.parse(opts.body);
+    modePostCalls.push(body);
     return {
       ok: true,
       json: async () => ({
         active: body.active,
         startup_maintenance: false,
-        components: { heater: false, peltiers: false, heating_valve: 0, cooling_valve: 0, bleed_valve: 0 },
+        components: { heater: false, peltiers: !body.active, heating_valve: 0, cooling_valve: 0, bleed_valve: 0 },
       }),
     };
   }
   return { ok: false, json: async () => ({}) };
 };
 
+const elements = {
+  "maintenance-modal-overlay": overlay,
+  "maintenance-startup-refill-notice": startupNotice,
+  "maintenance-mode-toggle-btn": masterBtn,
+  "maintenance-exit-confirm-overlay": confirmOverlay,
+  "maintenance-exit-confirm-cancel-btn": confirmCancelBtn,
+  "maintenance-exit-confirm-close-btn": confirmCloseBtn,
+  "maintenance-exit-confirm-proceed-btn": confirmProceedBtn,
+};
+
 const documentMock = {
   readyState: "complete",
   getElementById(id) {
-    if (id === "maintenance-modal-overlay") return overlay;
-    if (id === "maintenance-mode-toggle-btn") return masterBtn;
-    return null;
+    return elements[id] || null;
   },
   querySelector: () => null,
   querySelectorAll: () => [],
-  addEventListener: () => {},
+  addEventListener: (ev, fn) => { docListeners[ev] = fn; },
 };
 
 const windowMock = { addEventListener: () => {} };
@@ -510,17 +534,54 @@ const code = fs.readFileSync(process.argv[1], "utf8");
 vm.runInContext(code, ctx);
 
 setTimeout(async () => {
-  // Initial load in startup maintenance mode -> modal must be displayed automatically!
+  // 1. Initial load in startup maintenance mode -> modal & refill reminder notice must be displayed
   assert.strictEqual(overlay.hidden, false, "Maintenance modal should auto-open on initial startup");
+  assert.strictEqual(startupNotice.hidden, false, "Startup tank refill notice should be visible during initial maintenance mode");
+  assert.strictEqual(confirmOverlay.hidden, true, "Exit confirmation dialog should initially be hidden");
   assert.strictEqual(masterBtn.textContent, "Return to Normal Mode");
   assert.strictEqual(windowMock.HatcheryMaintenance.isStartupMaintenance(), true);
 
-  // User presses "Return to Normal Mode" -> modal closes and normal mode resumes
-  await listeners.click();
-  setTimeout(() => {
-    assert.strictEqual(overlay.hidden, true, "Maintenance modal should close after pressing Return to Normal Mode");
+  // 2. Clicking "Return to Normal Mode" opens extra confirmation dialog and does NOT POST yet
+  await masterBtn.click();
+  assert.strictEqual(confirmOverlay.hidden, false, "Confirmation dialog should open when clicking Return to Normal Mode in startup maintenance");
+  assert.strictEqual(modePostCalls.length, 0, "Should NOT exit maintenance mode before user confirms");
+  assert.strictEqual(overlay.hidden, false, "Maintenance modal should remain open behind confirmation dialog");
+
+  // 3. Clicking Cancel closes confirmation dialog only and keeps maintenance modal open
+  confirmCancelBtn.click();
+  assert.strictEqual(confirmOverlay.hidden, true, "Cancel should hide confirmation dialog");
+  assert.strictEqual(overlay.hidden, false, "Cancel should keep maintenance modal open");
+  assert.strictEqual(modePostCalls.length, 0, "Cancel should not call /api/maintenance/mode");
+
+  // 4. Pressing Escape while confirmation dialog is open closes only the confirmation dialog
+  await masterBtn.click();
+  assert.strictEqual(confirmOverlay.hidden, false);
+  docListeners.keydown({ key: "Escape" });
+  assert.strictEqual(confirmOverlay.hidden, true, "Escape should close confirmation dialog");
+  assert.strictEqual(overlay.hidden, false, "Escape on confirmation dialog should NOT close maintenance modal");
+
+  // 5. Clicking Return to Normal Mode then confirming exits startup maintenance mode & hides notice + modals
+  await masterBtn.click();
+  assert.strictEqual(confirmOverlay.hidden, false);
+  await confirmProceedBtn.click();
+  setTimeout(async () => {
+    assert.strictEqual(modePostCalls.length, 1, "Confirm proceed should POST /api/maintenance/mode once");
+    assert.deepStrictEqual(modePostCalls[0], { active: false });
+    assert.strictEqual(confirmOverlay.hidden, true, "Confirmation dialog should be closed after confirming");
+    assert.strictEqual(overlay.hidden, true, "Maintenance modal should close after confirming Return to Normal Mode");
+    assert.strictEqual(startupNotice.hidden, true, "Startup tank refill notice should hide once normal mode begins");
     assert.strictEqual(masterBtn.textContent, "Enable Maintenance Mode");
     assert.strictEqual(windowMock.HatcheryMaintenance.isStartupMaintenance(), false);
+
+    // 6. Regular (non-startup) maintenance mode should NOT show the startup refill notice or exit confirmation
+    await masterBtn.click(); // enable normal maintenance mode
+    assert.strictEqual(modePostCalls.length, 2);
+    assert.deepStrictEqual(modePostCalls[1], { active: true });
+    assert.strictEqual(startupNotice.hidden, true, "Startup refill notice must remain hidden in non-startup maintenance mode");
+    await masterBtn.click(); // return to normal mode directly without extra startup confirmation
+    assert.strictEqual(confirmOverlay.hidden, true, "Regular maintenance exit should not open startup confirmation");
+    assert.strictEqual(modePostCalls.length, 3);
+    assert.deepStrictEqual(modePostCalls[2], { active: false });
     console.log("STARTUP_MAINTENANCE_MODAL_FLOW_PASSED");
   }, 20);
 }, 20);
