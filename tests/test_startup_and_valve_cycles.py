@@ -1238,7 +1238,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
     # 5. MAINTENANCE MODE JS PERCENTAGE VALVE CONTROLS
     # -------------------------------------------------------------------------
     def test_maintenance_js_renders_and_sends_heating_cooling_valve_percentages(self):
-        """Verify maintenance.js renders 0%/90% Closed/100% valve pills and sends numeric state payloads."""
+        """Verify maintenance.js renders Fully Closed/Slow Flow/Fully Open valve pills and sends numeric state payloads."""
         maint_js_path = Path(__file__).resolve().parent.parent / "app" / "static" / "js" / "maintenance.js"
         node_script = """
 const fs = require("fs");
@@ -1333,14 +1333,23 @@ vm.runInContext(code, context);
 
 windowMock.HatcheryMaintenance.applyState({
   active: true,
-  components: { heating_valve: 90, cooling_valve: 100, bleed_valve: 0 },
+  components: { heating_valve: 0, cooling_valve: 100, bleed_valve: 0 },
 });
-assert.strictEqual(heatPill.textContent, "90% Closed");
-assert.strictEqual(heatBtns[1].getAttribute("aria-pressed"), "true");
-assert.strictEqual(coolPill.textContent, "100%");
+assert.strictEqual(heatPill.textContent, "Fully Closed");
+assert.strictEqual(heatBtns[0].getAttribute("aria-pressed"), "true");
+assert.strictEqual(coolPill.textContent, "Fully Open");
 assert.strictEqual(coolBtns[2].getAttribute("aria-pressed"), "true");
 
-// Click cooling valve 90% Closed button -> sends numeric 90
+windowMock.HatcheryMaintenance.applyState({
+  active: true,
+  components: { heating_valve: 90, cooling_valve: 100, bleed_valve: 0 },
+});
+assert.strictEqual(heatPill.textContent, "Slow Flow");
+assert.strictEqual(heatBtns[1].getAttribute("aria-pressed"), "true");
+assert.strictEqual(coolPill.textContent, "Fully Open");
+assert.strictEqual(coolBtns[2].getAttribute("aria-pressed"), "true");
+
+// Click cooling valve Slow Flow (90) button -> sends numeric 90
 coolBtns[1].click();
 setTimeout(() => {
   assert.strictEqual(posted.length, 1);
