@@ -331,6 +331,10 @@ def set_sliders():
         db_sliders = update_control_settings(updates)
         if "led_intensity" in updates:
             piUtils.set_lux(updates["led_intensity"])
+        if "temperature_setpoint" in updates:
+            prev_temp = prev_sliders.get("temperature_setpoint")
+            if prev_temp is None or float(prev_temp) != updates["temperature_setpoint"]:
+                piUtils.set_main_temp_setpoint(updates["temperature_setpoint"])
         if "heating_tank_setpoint" in updates:
             prev_ht = prev_sliders.get("heating_tank_setpoint")
             if (
