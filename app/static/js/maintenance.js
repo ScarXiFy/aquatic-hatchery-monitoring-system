@@ -6,7 +6,7 @@
       heater: false,
       heating_valve: 0,
       cooling_valve: 100,
-      peltiers: false,
+      peltiers: true,
       aerator_valve_1: false,
       aerator_valve_2: false,
       bleed_valve: 0,

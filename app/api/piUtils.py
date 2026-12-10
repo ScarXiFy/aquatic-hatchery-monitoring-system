@@ -197,10 +197,12 @@ _valve_90_pump_stop_deadline = None
 HEATING_TANK_MIN_SETPOINT = 27.0
 HEATING_TANK_MAX_SETPOINT = 40.0
 heatingTankSetpoint = 40.0
-HEATING_TANK_TEMP_TOLERANCE = 2.0      # Heater turns OFF at >= setpoint - 2.0C and ON at < setpoint - 2.0C
+HEATING_TANK_TEMP_TOLERANCE = 2.0      # Normal regulation: heater turns OFF at >= setpoint - 2.0C and ON at < setpoint - 2.0C
+HEATING_TANK_ADJUSTING_TOLERANCE = 0.5 # Adjusting phase: heater stays/turns ON until >= setpoint - 0.5C
 HEATING_TANK_OPTIMAL_TOLERANCE = 1.0   # Adjusting clears once heating tank reaches within 1.0C of setpoint
 HEATING_TANK_WARNING_TOLERANCE = 2.5   # Warning alert at >= 2.5C from setpoint
 HEATING_TANK_CRITICAL_TOLERANCE = 3.0  # Critical alert at >= 3.0C from setpoint
+_heating_tank_adjusting = False
 _heating_tank_setpoint_just_set = False
 _heating_pump_cooldown_active = False
 
@@ -1877,7 +1879,7 @@ def reset_temperature_control_state(preserve_valve_positions: bool = False):
     global _heating_disabled_by_mixing, _cooling_disabled_by_mixing
     global _mix_consecutive_heat_disable, _mix_consecutive_heat_enable
     global _mix_consecutive_cool_disable, _mix_consecutive_cool_enable
-    global _heating_tank_setpoint_just_set, _heating_pump_cooldown_active
+    global _heating_tank_adjusting, _heating_tank_setpoint_just_set, _heating_pump_cooldown_active
     global _active_temp_control_mode, _temp_regulation_focus, _last_main_temp_setpoint, _peltiers_always_on
     global startupPhase, _startup_heating_tank_ready, _startup_main_temp_ready, _startup_do_ready
     global heatingValvePosition, heatingValve90Origin, _last_synced_heating_valve_open
@@ -1898,6 +1900,7 @@ def reset_temperature_control_state(preserve_valve_positions: bool = False):
     _mix_consecutive_heat_enable = 0
     _mix_consecutive_cool_disable = 0
     _mix_consecutive_cool_enable = 0
+    _heating_tank_adjusting = False
     _heating_tank_setpoint_just_set = False
     _heating_pump_cooldown_active = False
     _active_temp_control_mode = None
@@ -1945,12 +1948,14 @@ def set_main_temp_setpoint(setpoint: float):
 def set_heating_tank_setpoint(setpoint: float):
     """
     Record a newly configured heating tank temperature setpoint from the web app slider.
-    Clamps within [HEATING_TANK_MIN_SETPOINT (27C), HEATING_TANK_MAX_SETPOINT (40C)] and
-    marks the setpoint as just set so that if the heating tank sensor detects that the
-    current heating tank temperature is too high (verified over 3 consecutive readings),
-    the heating tank water pump will activate until the setpoint is met.
+    Clamps within [HEATING_TANK_MIN_SETPOINT (27C), HEATING_TANK_MAX_SETPOINT (40C)],
+    enters the heating tank adjusting phase (enabling the heater up to setpoint - 0.5C
+    even if already within the 2.0C threshold), and marks the setpoint as just set so
+    that if the heating tank sensor detects that the current heating tank temperature is
+    too high (verified over 3 consecutive readings), the heating tank water pump will
+    activate until the setpoint is met.
     """
-    global heatingTankSetpoint, _heating_tank_setpoint_just_set
+    global heatingTankSetpoint, _heating_tank_adjusting, _heating_tank_setpoint_just_set
     global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
     global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
     try:
@@ -1962,6 +1967,7 @@ def set_heating_tank_setpoint(setpoint: float):
     _heating_tank_consecutive_at_or_above = 0
     _heating_tank_consecutive_optimal = 0
     _heating_tank_consecutive_high = 0
+    _heating_tank_adjusting = True
     _heating_tank_setpoint_just_set = True
     print(f"[CONTROL] Heating tank setpoint updated -> {heatingTankSetpoint:.2f}C")
 
@@ -1974,14 +1980,15 @@ def applyHeatingTankControl(
 ):
     """
     Sensor-based heater and heating tank water pump control:
-    - Compares the heating tank temperature sensor reading against the user-configured
-      heating tank temperature setpoint minus tolerance (default 2.0C to prevent thermal overshoot).
-    - If heating_tank_temp < setpoint - 2.0C:
-        Waits for 3 consecutive readings before activating heater relay to add more heat
-        (and stops any cooldown pump override).
-    - If heating_tank_temp >= setpoint - 2.0C:
-        Immediately deactivates heater relay on the first trigger reading so residual heat
-        coasts up toward the setpoint without overshooting.
+    - During normal steady-state regulation (post-adjusting):
+        Compares the heating tank temperature against (setpoint - 2.0C) to prevent thermal
+        overshoot: waits for 3 consecutive readings < setpoint - 2.0C to activate the heater
+        relay, and deactivates immediately on the first reading >= setpoint - 2.0C.
+    - During the heating tank adjusting phase (initial startup or after setpoint change):
+        If the heating tank has not yet reached the setpoint and is within the 2.0C threshold,
+        still enables the heater (after 3 consecutive readings if currently OFF, or keeps it
+        ON) until the heating tank reaches setpoint - 0.5C, then turns the heater OFF
+        immediately and exits the heater adjusting phase.
     - Tracks optimal readiness separately (heating_tank_temp >= setpoint - 1.0C for 3 readings)
       so initial startup continues showing Adjusting until the optimal band is reached.
     - Additional logic for setpoint change:
@@ -1989,7 +1996,7 @@ def applyHeatingTankControl(
         current heating tank temperature is too high (> setpoint) for 3 consecutive readings,
         activates the heating tank water pump until the heating tank temperature drops to <= setpoint.
     """
-    global heatingTankSetpoint, _heating_tank_setpoint_just_set, _heating_pump_cooldown_active
+    global heatingTankSetpoint, _heating_tank_adjusting, _heating_tank_setpoint_just_set, _heating_pump_cooldown_active
     global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
     global _heating_tank_consecutive_optimal, _heating_tank_consecutive_high
 
@@ -2002,8 +2009,9 @@ def applyHeatingTankControl(
         except (TypeError, ValueError):
             pass
 
+    is_adjusting = bool(_heating_tank_adjusting)
     if tolerance is None:
-        tolerance = HEATING_TANK_TEMP_TOLERANCE
+        tolerance = HEATING_TANK_ADJUSTING_TOLERANCE if is_adjusting else HEATING_TANK_TEMP_TOLERANCE
 
     target = float(heatingTankSetpoint)
 
@@ -2046,22 +2054,25 @@ def applyHeatingTankControl(
                 _heating_pump_cooldown_active = False
                 if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active:
                     heatingPump(False)
+        phase_label = " [adjusting to -0.5C]" if is_adjusting else ""
         if _heating_tank_consecutive_low >= consecutive_required or heaterActive:
             if not heaterActive:
                 print(
-                    f"[CONTROL] Heating tank temp LOW ({temp_val}C < {trigger_threshold}C, setpoint {target}C) "
+                    f"[CONTROL] Heating tank temp LOW{phase_label} ({temp_val}C < {trigger_threshold}C, setpoint {target}C) "
                     f"[reading {_heating_tank_consecutive_low}/{consecutive_required}] - activating heater"
                 )
             _set_heater_relay(True)
         else:
             print(
-                f"[CONTROL] Heating tank temp LOW ({temp_val}C < {trigger_threshold}C, setpoint {target}C) "
+                f"[CONTROL] Heating tank temp LOW{phase_label} ({temp_val}C < {trigger_threshold}C, setpoint {target}C) "
                 f"[reading {_heating_tank_consecutive_low}/{consecutive_required}] - "
                 f"waiting for {consecutive_required} consecutive readings before activating heater"
             )
     else:
         _heating_tank_consecutive_low = 0
         _heating_tank_consecutive_at_or_above += 1
+        if is_adjusting:
+            _heating_tank_adjusting = False
         if heaterActive:
             print(
                 f"[CONTROL] Heating tank temp AT/ABOVE shutoff threshold ({temp_val}C >= {trigger_threshold}C, setpoint {target}C) "
@@ -2443,6 +2454,7 @@ def get_startup_state() -> dict:
     return {
         "phase": startupPhase,
         "heating_tank_ready": bool(_startup_heating_tank_ready),
+        "heating_tank_adjusting": bool(_heating_tank_adjusting),
         "main_temp_ready": bool(_startup_main_temp_ready),
         "do_ready": bool(_startup_do_ready),
         "peltiers_always_on": bool(_peltiers_always_on),
@@ -2463,7 +2475,7 @@ def begin_initial_startup(app=None):
        transition to normal automated operation (STARTUP_PHASE_RUNNING).
     """
     global startupPhase, _startup_heating_tank_ready, _startup_main_temp_ready, _startup_do_ready
-    global _peltiers_always_on, heatingTankSetpoint
+    global _peltiers_always_on, heatingTankSetpoint, _heating_tank_adjusting
 
     def _load_setpoint():
         global heatingTankSetpoint
@@ -2486,6 +2498,9 @@ def begin_initial_startup(app=None):
 
     with _pump_lock:
         reset_temperature_control_state(preserve_valve_positions=True)
+        _heating_tank_adjusting = True
+        # Keep cooling system (all 8 peltiers, always ON) continuously enabled without toggling OFF
+        _peltiers_always_on = True
         _set_heater_relay(False)
         heatingSystem(False)
         coolingSystem(False)
@@ -2500,8 +2515,7 @@ def begin_initial_startup(app=None):
         setHeatingValvePosition(0)
         setCoolingValvePosition(0)
 
-        # Activate cooling system (all 8 peltiers, always ON) immediately without startup tank refill
-        _peltiers_always_on = True
+        # Ensure all 8 cooling peltiers are ON
         _set_peltiers_relay(True)
 
         startupPhase = STARTUP_PHASE_HEATING_TANK_ADJUST
@@ -2543,6 +2557,7 @@ def run_automated_control_cycle(
     - During STARTUP_PHASE_RUNNING (or IDLE): runs full automated parameter control.
     """
     global startupPhase, _startup_heating_tank_ready, _startup_main_temp_ready, _startup_do_ready
+    global _heating_tank_adjusting
 
     if maintenanceModeActive:
         return
@@ -2552,34 +2567,57 @@ def run_automated_control_cycle(
         mixer(True)
 
     if startupPhase == STARTUP_PHASE_HEATING_TANK_ADJUST:
-        # Ensure cooling system (peltiers) stays always activated and valves remain CLOSED until heating tank is adjusted
+        # Ensure cooling system (peltiers) stays always activated
         if not peltiersActive:
             _set_peltiers_relay(True)
-        setHeatingValvePosition(0)
-        setCoolingValvePosition(0)
 
-        _track_main_temp_sensor_na(temperature)
-        applyHeatingTankControl(heating_tank_temp, heating_tank_setpoint)
-
-        # Allow DO adjustment in parallel while waiting for heating tank to reach setpoint
-        if do_level is not None and do_setpoint is not None:
-            applyDissolvedOxygenControl(do_level, do_setpoint)
-            if abs(round(float(do_level) - float(do_setpoint), 4)) <= DO_TOLERANCE:
-                _startup_do_ready = True
-
-        # Heating tank is considered adjusted once 3 consecutive readings reach the optimal range (>= setpoint - 1.0C)
+        # If at initial startup the heating tank temperature is already greater than the
+        # setpoint (and no user-lowered setpoint cooldown is pending), skip the heating tank
+        # adjusting phase immediately and continue with normal execution.
         if (
             not _is_invalid_temp_reading(heating_tank_temp)
-            and _heating_tank_consecutive_optimal >= TEMP_CONSECUTIVE_REQUIRED
+            and heating_tank_setpoint is not None
+            and not _heating_tank_setpoint_just_set
             and not _heating_pump_cooldown_active
+            and round(float(heating_tank_temp), 4) > round(float(heating_tank_setpoint), 4)
         ):
+            _heating_tank_adjusting = False
             _startup_heating_tank_ready = True
             startupPhase = STARTUP_PHASE_MAIN_ADJUST
             print(
-                f"[STARTUP] Heating tank reached optimal range ({heating_tank_temp}C near setpoint {heating_tank_setpoint}C "
-                f"for {TEMP_CONSECUTIVE_REQUIRED} consecutive readings) - heating/cooling valves now permitted to adjust main tank"
+                f"[STARTUP] Heating tank temp ({heating_tank_temp}C) is already above setpoint "
+                f"({heating_tank_setpoint}C) at startup - skipping heating tank adjusting phase "
+                "and continuing normal execution"
             )
-        return
+        else:
+            # Keep valves CLOSED until heating tank finishes adjusting
+            setHeatingValvePosition(0)
+            setCoolingValvePosition(0)
+
+            _track_main_temp_sensor_na(temperature)
+            applyHeatingTankControl(heating_tank_temp, heating_tank_setpoint)
+
+            # Allow DO adjustment in parallel while waiting for heating tank to reach setpoint
+            if do_level is not None and do_setpoint is not None:
+                applyDissolvedOxygenControl(do_level, do_setpoint)
+                if abs(round(float(do_level) - float(do_setpoint), 4)) <= DO_TOLERANCE:
+                    _startup_do_ready = True
+
+            # Heating tank is considered adjusted once 3 consecutive readings reach the optimal range (>= setpoint - 1.0C)
+            # and the heating tank adjusting phase (heating up to >= setpoint - 0.5C) has completed.
+            if (
+                not _is_invalid_temp_reading(heating_tank_temp)
+                and _heating_tank_consecutive_optimal >= TEMP_CONSECUTIVE_REQUIRED
+                and not _heating_tank_adjusting
+                and not _heating_pump_cooldown_active
+            ):
+                _startup_heating_tank_ready = True
+                startupPhase = STARTUP_PHASE_MAIN_ADJUST
+                print(
+                    f"[STARTUP] Heating tank reached optimal range ({heating_tank_temp}C near setpoint {heating_tank_setpoint}C "
+                    f"for {TEMP_CONSECUTIVE_REQUIRED} consecutive readings) - heating/cooling valves now permitted to adjust main tank"
+                )
+            return
 
     if startupPhase == STARTUP_PHASE_MAIN_ADJUST:
         if _peltiers_always_on and not peltiersActive:
@@ -3006,8 +3044,9 @@ def get_thermal_indicator_state() -> dict:
 def begin_startup_maintenance_mode(app=None) -> dict:
     """
     Place the system in initial maintenance mode on boot so the maintenance modal is
-    displayed first, with both aerator solenoid valves closed by default, allowing the
-    user to ensure the water tanks are refilled before returning to normal mode.
+    displayed first, with both aerator solenoid valves closed by default and all 8
+    cooling peltiers turned ON by default, allowing the user to ensure the water tanks
+    are refilled before returning to normal mode.
     Normal startup operation (heating tank warmup, automated control, always-on mixer)
     begins once the user presses 'Return to Normal Mode' (exit_maintenance_mode).
     """
@@ -3016,7 +3055,9 @@ def begin_startup_maintenance_mode(app=None) -> dict:
         if app is not None:
             _startup_app_ref = app
         # By default during initial launch in maintenance mode, both aerator valves are closed
+        # and all 8 cooling peltiers are turned ON.
         setDoSolenoidValveCount(0)
+        _set_peltiers_relay(True)
         _startup_maintenance_pending = True
         return enter_maintenance_mode()
 
@@ -3311,6 +3352,7 @@ def enter_maintenance_mode() -> dict:
             "_last_main_temp_setpoint": _last_main_temp_setpoint,
             "_heating_disabled_by_mixing": bool(_heating_disabled_by_mixing),
             "_cooling_disabled_by_mixing": bool(_cooling_disabled_by_mixing),
+            "_heating_tank_adjusting": bool(_heating_tank_adjusting),
             "_heating_pump_cooldown_active": bool(_heating_pump_cooldown_active),
             "paused_valve_open_target": paused_valve_open_target,
             "paused_valve_open_refill_active": paused_valve_open_refill_active,
@@ -3344,7 +3386,7 @@ def exit_maintenance_mode() -> dict:
     global _dosvcounter, doSolenoidValveOpen, doBleedValvePercent, aeratorFanActive, aeratorCoolerFanActive
     global last_temp_system, _active_temp_control_mode, _temp_regulation_focus, _last_main_temp_setpoint
     global _heating_disabled_by_mixing, _cooling_disabled_by_mixing
-    global _heating_pump_cooldown_active
+    global _heating_tank_adjusting, _heating_pump_cooldown_active
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     global _valve_90_pump_stop_timer, _valve_90_pump_active, _valve_90_pump_stop_deadline
 
@@ -3412,6 +3454,7 @@ def exit_maintenance_mode() -> dict:
         _last_main_temp_setpoint = snapshot.get("_last_main_temp_setpoint", _last_main_temp_setpoint)
         _heating_disabled_by_mixing = snapshot.get("_heating_disabled_by_mixing", False)
         _cooling_disabled_by_mixing = snapshot.get("_cooling_disabled_by_mixing", False)
+        _heating_tank_adjusting = snapshot.get("_heating_tank_adjusting", False)
         _heating_pump_cooldown_active = snapshot.get("_heating_pump_cooldown_active", False)
 
         paused_open_target = snapshot.get("paused_valve_open_target")
@@ -3527,7 +3570,8 @@ def cleanupGpio():
     Disable stepper motor driver (ENABLE pin HIGH), turn off heater relay,
     cancel mixer and water pump timers, turn off pumps and mixer, and cleanup GPIO pins on shutdown.
     """
-    global bleedValveDriverEnabled, _mixer_timer, heatingSystemActive, coolingSystemActive, _heating_pump_cooldown_active
+    global bleedValveDriverEnabled, _mixer_timer, heatingSystemActive, coolingSystemActive
+    global _heating_tank_adjusting, _heating_pump_cooldown_active
     global pigpio_pi, ledPwm, mosfet, maintenanceModeActive, _maintenance_snapshot
     global _startup_maintenance_pending, _startup_app_ref, _system_startup_initialized
     global _peltiers_always_on, startupPhase, _active_temp_control_mode, _temp_regulation_focus, _last_main_temp_setpoint
@@ -3558,6 +3602,7 @@ def cleanupGpio():
             pass
 
     cancel_pump_timers()
+    _heating_tank_adjusting = False
     _heating_pump_cooldown_active = False
 
     with _heating_lock:

@@ -222,7 +222,16 @@
       const hasServerAdjusting =
         serverAdjustingState && typeof serverAdjustingState[metric] === "boolean";
 
-      if (currentVal !== null && Math.abs(currentVal - tracker.targetSetpoint) < warning_limit) {
+      const isStartupHeatingTankAboveSetpoint =
+        metric === "heating_tank_temperature" &&
+        isSystemStart &&
+        currentVal !== null &&
+        currentVal > tracker.targetSetpoint;
+
+      if (
+        (currentVal !== null && Math.abs(currentVal - tracker.targetSetpoint) < warning_limit) ||
+        isStartupHeatingTankAboveSetpoint
+      ) {
         tracker.active = false;
         tracker.isSystemStart = false;
         tracker.hasReachedSetpoint = true;
@@ -313,7 +322,16 @@
     tracker.wrongDirectionCount = 0;
     tracker.lastRate = 0;
 
-    if (currentVal === null || Math.abs(currentVal - numTarget) >= warning_limit) {
+    const isStartupHeatingTankAboveSetpoint =
+      metric === "heating_tank_temperature" &&
+      Boolean(isSystemStart) &&
+      currentVal !== null &&
+      currentVal > numTarget;
+
+    if (
+      !isStartupHeatingTankAboveSetpoint &&
+      (currentVal === null || Math.abs(currentVal - numTarget) >= warning_limit)
+    ) {
       tracker.active = true;
       tracker.hasReachedSetpoint = false;
       tracker.initialValue = currentVal;
@@ -361,8 +379,14 @@
     }
     const diff = Math.abs(val - tracker.targetSetpoint);
 
-    // 1. If within warning limit of setpoint, target optimal range has been reached
-    if (diff < warning_limit) {
+    // 1. If within warning limit of setpoint (or heating tank is already above setpoint at startup),
+    //    target optimal/ready state has been reached and adjusting is cleared
+    const isStartupHeatingTankAboveSetpoint =
+      metric === "heating_tank_temperature" &&
+      Boolean(tracker.isSystemStart) &&
+      val > tracker.targetSetpoint;
+
+    if (diff < warning_limit || isStartupHeatingTankAboveSetpoint) {
       tracker.active = false;
       tracker.hasReachedSetpoint = true;
       tracker.isSystemStart = false;

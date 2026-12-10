@@ -55,7 +55,8 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
     Re-initialize SETPOINT_ADJUSTING flags when initial startup begins (after
     exiting startup maintenance). Any parameter whose current reading is already
     within its optimal band (< 1.0°C for temperature/heating tank, < 0.5 mg/L
-    for dissolved oxygen) starts as not adjusting so server and gauges stay in sync.
+    for dissolved oxygen) — or heating tank temperature already greater than its
+    setpoint at startup — starts as not adjusting so server and gauges stay in sync.
     """
     if now_ms is None:
         now_ms = int(time.time() * 1000)
@@ -66,7 +67,11 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
         is_optimal = False
         if val is not None and target is not None:
             try:
-                is_optimal = abs(float(val) - float(target)) < warning_limit
+                num_val = float(val)
+                num_target = float(target)
+                is_optimal = abs(num_val - num_target) < warning_limit
+                if metric == "heating_tank_temperature" and num_val > num_target:
+                    is_optimal = True
             except (TypeError, ValueError):
                 is_optimal = False
         SETPOINT_ADJUSTING[metric] = not is_optimal
@@ -108,7 +113,13 @@ def update_adjusting_state_for_reading(reading, targets=None):
         if val is None or target is None:
             continue
         try:
-            if abs(float(val) - float(target)) < warning_limit:
+            num_val = float(val)
+            num_target = float(target)
+            if abs(num_val - num_target) < warning_limit or (
+                metric == "heating_tank_temperature"
+                and IS_SYSTEM_START.get(metric)
+                and num_val > num_target
+            ):
                 SETPOINT_ADJUSTING[metric] = False
                 IS_SYSTEM_START[metric] = False
         except (TypeError, ValueError):
