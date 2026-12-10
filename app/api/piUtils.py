@@ -197,9 +197,9 @@ _valve_90_pump_stop_deadline = None
 HEATING_TANK_MIN_SETPOINT = 27.0
 HEATING_TANK_MAX_SETPOINT = 40.0
 heatingTankSetpoint = 40.0
-HEATING_TANK_TEMP_TOLERANCE = 2.0      # Normal regulation: heater turns OFF at >= setpoint - 2.0C and ON at < setpoint - 2.0C
-HEATING_TANK_ADJUSTING_TOLERANCE = 0.5 # Adjusting phase: heater stays/turns ON until >= setpoint - 0.5C
-HEATING_TANK_OPTIMAL_TOLERANCE = 1.0   # Adjusting clears once heating tank reaches within 1.0C of setpoint
+HEATING_TANK_TEMP_TOLERANCE = 2.0      # Heater turns OFF at >= setpoint - 2.0C and ON at < setpoint - 2.0C (adjusting & normal)
+HEATING_TANK_ADJUSTING_TOLERANCE = 2.0 # Adjusting phase uses the same 2.0C threshold (heater turns OFF at >= setpoint - 2.0C)
+HEATING_TANK_OPTIMAL_TOLERANCE = 2.0   # Adjusting clears and system continues once heating tank is within 2.0C of setpoint
 HEATING_TANK_WARNING_TOLERANCE = 2.5   # Warning alert at >= 2.5C from setpoint
 HEATING_TANK_CRITICAL_TOLERANCE = 3.0  # Critical alert at >= 3.0C from setpoint
 _heating_tank_adjusting = False
@@ -1949,11 +1949,10 @@ def set_heating_tank_setpoint(setpoint: float):
     """
     Record a newly configured heating tank temperature setpoint from the web app slider.
     Clamps within [HEATING_TANK_MIN_SETPOINT (27C), HEATING_TANK_MAX_SETPOINT (40C)],
-    enters the heating tank adjusting phase (enabling the heater up to setpoint - 0.5C
-    even if already within the 2.0C threshold), and marks the setpoint as just set so
-    that if the heating tank sensor detects that the current heating tank temperature is
-    too high (verified over 3 consecutive readings), the heating tank water pump will
-    activate until the setpoint is met.
+    enters the heating tank adjusting phase (heating up to setpoint - 2.0C), and marks
+    the setpoint as just set so that if the heating tank sensor detects that the
+    current heating tank temperature is too high (verified over 3 consecutive readings),
+    the heating tank water pump will activate until the setpoint is met.
     """
     global heatingTankSetpoint, _heating_tank_adjusting, _heating_tank_setpoint_just_set
     global _heating_tank_consecutive_low, _heating_tank_consecutive_at_or_above
@@ -1980,17 +1979,14 @@ def applyHeatingTankControl(
 ):
     """
     Sensor-based heater and heating tank water pump control:
-    - During normal steady-state regulation (post-adjusting):
+    - Both during adjusting and normal steady-state regulation:
         Compares the heating tank temperature against (setpoint - 2.0C) to prevent thermal
         overshoot: waits for 3 consecutive readings < setpoint - 2.0C to activate the heater
         relay, and deactivates immediately on the first reading >= setpoint - 2.0C.
-    - During the heating tank adjusting phase (initial startup or after setpoint change):
-        If the heating tank has not yet reached the setpoint and is within the 2.0C threshold,
-        still enables the heater (after 3 consecutive readings if currently OFF, or keeps it
-        ON) until the heating tank reaches setpoint - 0.5C, then turns the heater OFF
-        immediately and exits the heater adjusting phase.
-    - Tracks optimal readiness separately (heating_tank_temp >= setpoint - 1.0C for 3 readings)
-      so initial startup continues showing Adjusting until the optimal band is reached.
+        If the heating tank is already within the 2.0C threshold (>= setpoint - 2.0C),
+        the heater stays OFF and exits the heater adjusting phase.
+    - Tracks startup readiness (heating_tank_temp >= setpoint - 2.0C for 3 readings)
+      so initial startup clears Adjusting and continues system operations once within the 2.0C threshold.
     - Additional logic for setpoint change:
         When the setpoint has just been set and the heating tank sensor detects that the
         current heating tank temperature is too high (> setpoint) for 3 consecutive readings,
@@ -2054,7 +2050,7 @@ def applyHeatingTankControl(
                 _heating_pump_cooldown_active = False
                 if _valve_refill_active != "heating" and not _valve_90_pump_active and not _valve_open_refill_active:
                     heatingPump(False)
-        phase_label = " [adjusting to -0.5C]" if is_adjusting else ""
+        phase_label = " [adjusting]" if is_adjusting else ""
         if _heating_tank_consecutive_low >= consecutive_required or heaterActive:
             if not heaterActive:
                 print(
@@ -2561,7 +2557,7 @@ def run_automated_control_cycle(
     Unified control tick called by the main sensor loop:
     - During STARTUP_PHASE_HEATING_TANK_ADJUST: keeps cooling system (peltiers) ON and runs 3-reading
       heating tank sensor control + DO adjustment while keeping BOTH heating and cooling valves CLOSED (0%)
-      until the heating tank reaches the user setpoint (3 consecutive readings >= setpoint - 1.0C).
+      until the heating tank reaches within the 2.0C threshold (3 consecutive readings >= setpoint - 2.0C).
     - During STARTUP_PHASE_MAIN_ADJUST: heating tank is ready -> adjusts main tank temperature (with 50s/refill
       valve-pump refill cycles and 90%-closed stabilization) and DO while maintaining the heating tank,
       until all parameters have fully reached their setpoints.
@@ -2614,8 +2610,8 @@ def run_automated_control_cycle(
                 if abs(round(float(do_level) - float(do_setpoint), 4)) <= DO_TOLERANCE:
                     _startup_do_ready = True
 
-            # Heating tank is considered adjusted once 3 consecutive readings reach the optimal range (>= setpoint - 1.0C)
-            # and the heating tank adjusting phase (heating up to >= setpoint - 0.5C) has completed.
+            # Heating tank is considered adjusted once 3 consecutive readings reach within the 2.0C threshold (>= setpoint - 2.0C)
+            # and the heating tank adjusting phase has completed.
             if (
                 not _is_invalid_temp_reading(heating_tank_temp)
                 and _heating_tank_consecutive_optimal >= TEMP_CONSECUTIVE_REQUIRED
@@ -2625,7 +2621,7 @@ def run_automated_control_cycle(
                 _startup_heating_tank_ready = True
                 startupPhase = STARTUP_PHASE_MAIN_ADJUST
                 print(
-                    f"[STARTUP] Heating tank reached optimal range ({heating_tank_temp}C near setpoint {heating_tank_setpoint}C "
+                    f"[STARTUP] Heating tank reached within 2.0C threshold ({heating_tank_temp}C near setpoint {heating_tank_setpoint}C "
                     f"for {TEMP_CONSECUTIVE_REQUIRED} consecutive readings) - heating/cooling valves now permitted to adjust main tank"
                 )
             return

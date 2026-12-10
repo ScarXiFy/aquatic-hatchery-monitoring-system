@@ -51,18 +51,32 @@ SETPOINT_ADJUSTING_OPTIMAL_STREAK = {
 
 ADJUSTING_WARNING_LIMITS = (
     ("temperature", "temperature_setpoint", 1.0),
-    ("heating_tank_temperature", "heating_tank_setpoint", 1.0),
+    ("heating_tank_temperature", "heating_tank_setpoint", 2.0),
     ("dissolved_oxygen", "dissolved_oxygen_setpoint", 0.5),
 )
+
+
+def _is_within_adjusting_band(metric, val, target, warning_limit):
+    """
+    Check whether a reading has reached the target band where Adjusting clears:
+    - heating_tank_temperature: within the 2.0C threshold (inclusive, |val - target| <= 2.0)
+    - temperature: strictly within 1.0C (|val - target| < 1.0)
+    - dissolved_oxygen: strictly within 0.5 mg/L (|val - target| < 0.5)
+    """
+    diff = round(abs(float(val) - float(target)), 4)
+    if metric == "heating_tank_temperature":
+        return diff <= float(warning_limit)
+    return diff < float(warning_limit)
 
 
 def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
     """
     Re-initialize SETPOINT_ADJUSTING flags when initial startup begins (after
     exiting startup maintenance). Any parameter whose current reading is already
-    within its optimal band (< 1.0°C for temperature/heating tank, < 0.5 mg/L
-    for dissolved oxygen) — or heating tank temperature already greater than its
-    setpoint at startup — starts as not adjusting so server and gauges stay in sync.
+    within its optimal/ready band (< 1.0°C for temperature, <= 2.0°C for heating
+    tank temperature, < 0.5 mg/L for dissolved oxygen) — or heating tank
+    temperature already greater than its setpoint at startup — starts as not
+    adjusting so server and gauges stay in sync.
     """
     if now_ms is None:
         now_ms = int(time.time() * 1000)
@@ -76,7 +90,7 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
             try:
                 num_val = float(val)
                 num_target = float(target)
-                is_optimal = abs(num_val - num_target) < warning_limit
+                is_optimal = _is_within_adjusting_band(metric, num_val, num_target, warning_limit)
                 if metric == "heating_tank_temperature" and num_val > num_target:
                     is_optimal = True
             except (TypeError, ValueError):
@@ -92,10 +106,11 @@ def update_adjusting_state_for_reading(
 ):
     """
     Updates server-side SETPOINT_ADJUSTING flags once consecutive sensor readings
-    reach within the accepted optimal band of its setpoint (< 1.0°C for temperature
-    and heating tank temperature, < 0.5 mg/L for dissolved oxygen), or once
-    initial startup marks the parameter ready (only while IS_SYSTEM_START[metric]
-    is still True so user setpoint changes during startup are never clobbered).
+    reach within the accepted optimal/ready band of its setpoint (< 1.0°C for
+    temperature, <= 2.0°C for heating tank temperature, < 0.5 mg/L for dissolved
+    oxygen), or once initial startup marks the parameter ready (only while
+    IS_SYSTEM_START[metric] is still True so user setpoint changes during startup
+    are never clobbered).
 
     Skipped while maintenance mode is active so manual testing/flushing cannot
     prematurely clear an active adjusting state.
@@ -145,7 +160,7 @@ def update_adjusting_state_for_reading(
                 IS_SYSTEM_START[metric] = False
                 SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
                 continue
-            if abs(num_val - num_target) < warning_limit:
+            if _is_within_adjusting_band(metric, num_val, num_target, warning_limit):
                 SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = (
                     SETPOINT_ADJUSTING_OPTIMAL_STREAK.get(metric, 0) + 1
                 )
@@ -377,8 +392,11 @@ def set_sliders():
             IS_SYSTEM_START["heating_tank_temperature"] = False
             SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
             if latest_reading and latest_reading.get("heating_tank_temperature") is not None:
-                SETPOINT_ADJUSTING["heating_tank_temperature"] = (
-                    abs(float(latest_reading["heating_tank_temperature"]) - updates["heating_tank_setpoint"]) >= 1.0
+                SETPOINT_ADJUSTING["heating_tank_temperature"] = not _is_within_adjusting_band(
+                    "heating_tank_temperature",
+                    latest_reading["heating_tank_temperature"],
+                    updates["heating_tank_setpoint"],
+                    2.0,
                 )
             else:
                 SETPOINT_ADJUSTING["heating_tank_temperature"] = True

@@ -204,6 +204,15 @@
 
   loadSetpointTrackers();
 
+  function isWithinAdjustingBand(metric, value, target) {
+    const diff = Math.abs(value - target);
+    if (metric === "heating_tank_temperature") {
+      return diff <= 2.0 + 1e-9;
+    }
+    const warning_limit = metric === "temperature" ? 1.0 : 0.5;
+    return diff < warning_limit;
+  }
+
   /**
    * Synchronize setpoint timestamps and adjusting mode directly from the server.
    * Ensures the RPi and remotely connected devices are in sync.
@@ -243,10 +252,6 @@
       const currentVal = latestReading && latestReading[metric] !== undefined && latestReading[metric] !== null && !Number.isNaN(Number(latestReading[metric]))
         ? Number(latestReading[metric])
         : null;
-      let warning_limit = metric === "temperature" ? 1.0 : 0.5;
-      if (metric === "heating_tank_temperature") {
-        warning_limit = 1.0;
-      }
       const hasServerAdjusting =
         serverAdjustingState && typeof serverAdjustingState[metric] === "boolean";
 
@@ -260,7 +265,7 @@
         isStartupHeatingTankAboveSetpoint ||
         (!hasServerAdjusting &&
           currentVal !== null &&
-          Math.abs(currentVal - tracker.targetSetpoint) < warning_limit)
+          isWithinAdjustingBand(metric, currentVal, tracker.targetSetpoint))
       ) {
         tracker.active = false;
         tracker.isSystemStart = false;
@@ -353,11 +358,6 @@
       ? Number(latestReading[metric])
       : null;
 
-    let warning_limit = metric === "temperature" ? 1.0 : 0.5;
-    if (metric === "heating_tank_temperature") {
-      warning_limit = 1.0;
-    }
-
     tracker.targetSetpoint = numTarget;
     tracker.startTime = explicitStartTime ? Number(explicitStartTime) : Date.now();
     tracker.isSystemStart = isSystemStart;
@@ -375,7 +375,7 @@
 
     if (
       !isStartupHeatingTankAboveSetpoint &&
-      (currentVal === null || Math.abs(currentVal - numTarget) >= warning_limit)
+      (currentVal === null || !isWithinAdjustingBand(metric, currentVal, numTarget))
     ) {
       tracker.active = true;
       tracker.hasReachedSetpoint = false;
@@ -437,12 +437,6 @@
       return false;
     }
 
-    let warning_limit = metric === "temperature" ? 1.0 : 0.5;
-    if (metric === "heating_tank_temperature") {
-      warning_limit = 1.0;
-    }
-    const diff = Math.abs(val - tracker.targetSetpoint);
-
     // Heating tank already above setpoint at startup clears immediately
     const isStartupHeatingTankAboveSetpoint =
       metric === "heating_tank_temperature" &&
@@ -472,9 +466,9 @@
       readingKey !== undefined &&
       tracker.lastStreakReadingKey === readingKey;
 
-    // 1. Require ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED consecutive readings within warning_limit
+    // 1. Require ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED consecutive readings within the adjusting band
     //    before permanently clearing adjusting so a single noisy spike cannot flip Adjusting -> Critical.
-    if (diff < warning_limit) {
+    if (isWithinAdjustingBand(metric, val, tracker.targetSetpoint)) {
       if (!isDuplicateReadingEval) {
         tracker.optimalStreak = (Number(tracker.optimalStreak) || 0) + 1;
         if (readingKey !== null && readingKey !== undefined) {

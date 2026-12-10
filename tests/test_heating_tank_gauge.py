@@ -58,12 +58,12 @@ class TestHeatingTankGauge(unittest.TestCase):
             self.assertIn("heating_tank_temperature", data["is_system_start"])
             self.assertIn("heating_tank_temperature", data["adjusting_state"])
 
-            # Simulate reaching within 1.0C of setpoint for 3 consecutive readings -> clears adjusting flag
+            # Simulate reaching within 2.0C of setpoint (38.0C for 40.0C setpoint) for 3 consecutive readings -> clears adjusting flag
             api_routes.SETPOINT_ADJUSTING["heating_tank_temperature"] = True
             api_routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
             for _ in range(api_routes.ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED):
                 api_routes.update_adjusting_state_for_reading(
-                    {"heating_tank_temperature": 39.5},
+                    {"heating_tank_temperature": 38.0},
                     targets={"heating_tank_setpoint": 40.0},
                 )
             self.assertFalse(api_routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
@@ -227,8 +227,9 @@ const criticalLow = emitReading(37.0);
 const criticalHigh = emitReading(43.0);
 
 // 5. Changing heating_tank_setpoint to 35C via controls_updated switches reference point
-//    and enters Adjusting (stays Adjusting even at 33.0C / 2C from setpoint until optimal < 1C is reached),
-//    then Optimal at 35.4C, Warning at 32.5C (>= 2.5C), Critical at 32.0C (>= 3.0C)
+//    and enters Adjusting (stays Adjusting at 32.9C / > 2.0C from setpoint, clears to Optimal
+//    once within 2.0C threshold at 33.0C for 3 consecutive readings),
+//    then Warning at 32.5C (>= 2.5C), Critical at 32.0C (>= 3.0C)
 const nowMs = Date.now();
 socketHandlers.controls_updated({
   sliders: { temperature_setpoint: 26, heating_tank_setpoint: 35 },
@@ -237,10 +238,12 @@ socketHandlers.controls_updated({
   adjusting_state: { temperature: false, heating_tank_temperature: true, dissolved_oxygen: false },
 });
 const adjustingAfterSetpointChange = emitReading(39.0);
-const adjustingAtTwoBelowSetpoint = emitReading(33.0);
-emitReading(35.4);
-emitReading(35.4);
-const optimalAtNewSetpoint = emitReading(35.4);
+emitReading(32.9);
+emitReading(32.9);
+const adjustingOutsideTwoBelowSetpoint = emitReading(32.9);
+emitReading(33.0);
+emitReading(33.0);
+const optimalAtTwoBelowSetpoint = emitReading(33.0);
 const warningAtNewSetpoint = emitReading(32.5);
 const criticalAtNewSetpoint = emitReading(32.0);
 
@@ -253,8 +256,8 @@ console.log(JSON.stringify({
   criticalLow,
   criticalHigh,
   adjustingAfterSetpointChange,
-  adjustingAtTwoBelowSetpoint,
-  optimalAtNewSetpoint,
+  adjustingOutsideTwoBelowSetpoint,
+  optimalAtTwoBelowSetpoint,
   warningAtNewSetpoint,
   criticalAtNewSetpoint,
 }));
@@ -291,11 +294,11 @@ console.log(JSON.stringify({
 
         self.assertEqual(res["adjustingAfterSetpointChange"]["status"], "Adjusting")
         self.assertEqual(res["adjustingAfterSetpointChange"]["color"], "#3b82f6")
-        self.assertEqual(res["adjustingAtTwoBelowSetpoint"]["status"], "Adjusting")
-        self.assertEqual(res["adjustingAtTwoBelowSetpoint"]["color"], "#3b82f6")
+        self.assertEqual(res["adjustingOutsideTwoBelowSetpoint"]["status"], "Adjusting")
+        self.assertEqual(res["adjustingOutsideTwoBelowSetpoint"]["color"], "#3b82f6")
 
-        self.assertEqual(res["optimalAtNewSetpoint"]["status"], "Optimal")
-        self.assertEqual(res["optimalAtNewSetpoint"]["color"], "#10b981")
+        self.assertEqual(res["optimalAtTwoBelowSetpoint"]["status"], "Optimal")
+        self.assertEqual(res["optimalAtTwoBelowSetpoint"]["color"], "#10b981")
 
         self.assertEqual(res["warningAtNewSetpoint"]["status"], "Warning")
         self.assertEqual(res["warningAtNewSetpoint"]["color"], "#fbbf24")

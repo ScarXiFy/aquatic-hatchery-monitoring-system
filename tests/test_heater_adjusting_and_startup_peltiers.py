@@ -40,51 +40,94 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
         self.tmpdir.cleanup()
 
     # -------------------------------------------------------------------------
-    # 1. HEATER ADJUSTING PHASE: WITHIN 2C THRESHOLD -> HEAT UNTIL SETPOINT - 0.5C
+    # 1. HEATER ADJUSTING PHASE: TURNS ON BELOW -2.0C, TURNS OFF AT -2.0C,
+    #    CLEARS ADJUSTING AND CONTINUES SYSTEM OPERATIONS WITHIN 2.0C THRESHOLD
     # -------------------------------------------------------------------------
-    def test_startup_adjusting_enables_heater_within_2c_threshold_until_minus_0_5c(self):
+    def test_startup_adjusting_turns_heater_off_at_minus_2c_and_continues_operations(self):
         """
-        During initial startup adjusting phase, if heating tank starts within the 2.0C
-        threshold (e.g. 38.5C for 40.0C setpoint), the heater must still enable (after
-        3 consecutive readings) and stay ON until reaching setpoint - 0.5C (39.5C),
-        then immediately turn OFF and revert to the 2.0C regulation threshold.
+        During initial startup adjusting phase:
+        - Heater activates after 3 consecutive readings < setpoint - 2.0C (e.g. < 38.0C for 40.0C).
+        - Heater turns OFF immediately upon reaching setpoint - 2.0C (38.0C), NOT heating up to -0.5C.
+        - Once within the 2.0C threshold (>= 38.0C) for 3 consecutive readings, adjusting clears
+          (_heating_tank_adjusting=False, _startup_heating_tank_ready=True, SETPOINT_ADJUSTING=False)
+          and startup transitions to STARTUP_PHASE_MAIN_ADJUST to continue system operations.
         """
+        orig_times = dict(routes.SETPOINT_UPDATED_AT)
+        orig_start = dict(routes.IS_SYSTEM_START)
+        orig_adj = dict(routes.SETPOINT_ADJUSTING)
+        orig_streak = dict(routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK)
         try:
             piUtils.begin_initial_startup(self.app)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
             self.assertTrue(piUtils._heating_tank_adjusting)
-            self.assertEqual(piUtils.HEATING_TANK_ADJUSTING_TOLERANCE, 0.5)
+            self.assertEqual(piUtils.HEATING_TANK_TEMP_TOLERANCE, 2.0)
+            self.assertEqual(piUtils.HEATING_TANK_ADJUSTING_TOLERANCE, 2.0)
+            self.assertEqual(piUtils.HEATING_TANK_OPTIMAL_TOLERANCE, 2.0)
 
-            # 1st & 2nd readings at 38.5C (within 2C of 40C, below 39.5C) -> debounce waiting
+            targets = {
+                "temperature_setpoint": 26.0,
+                "heating_tank_setpoint": 40.0,
+                "dissolved_oxygen_setpoint": 7.2,
+            }
+
+            # 1st & 2nd readings at 37.9C (< 38.0C) -> debounce waiting
             for _ in range(2):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
                     secondary_temp=22.0,
-                    heating_tank_temp=38.5,
+                    heating_tank_temp=37.9,
                     heating_tank_setpoint=40.0,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
+                routes.update_adjusting_state_for_reading(
+                    {"temperature": 22.0, "heating_tank_temperature": 37.9, "dissolved_oxygen": 7.2},
+                    targets=targets,
+                )
                 self.assertFalse(piUtils.heaterActive)
                 self.assertEqual(piUtils.heatingValvePosition, 0)
+                self.assertTrue(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
 
-            # 3rd consecutive reading at 38.5C -> heater turns ON even though 38.5 >= 38.0!
+            # 3rd consecutive reading at 37.9C -> heater turns ON, valves stay closed
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
                 secondary_temp=22.0,
-                heating_tank_temp=38.5,
+                heating_tank_temp=37.9,
                 heating_tank_setpoint=40.0,
                 do_level=7.2,
                 do_setpoint=7.2,
             )
+            routes.update_adjusting_state_for_reading(
+                {"temperature": 22.0, "heating_tank_temperature": 37.9, "dissolved_oxygen": 7.2},
+                targets=targets,
+            )
             self.assertTrue(piUtils.heaterActive)
             self.assertTrue(piUtils._heating_tank_adjusting)
             self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertTrue(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
 
-            # Keeps heater ON at 39.0C, 39.2C, 39.4C (all < 39.5C); valves remain closed until -0.5C reached
-            for temp_val in (39.0, 39.2, 39.4):
+            # Reaches 38.0C (setpoint - 2.0C) -> heater turns OFF immediately (does NOT heat to -0.5C!)
+            piUtils.run_automated_control_cycle(
+                temperature=22.0,
+                temp_setpoint=26.0,
+                secondary_temp=22.0,
+                heating_tank_temp=38.0,
+                heating_tank_setpoint=40.0,
+                do_level=7.2,
+                do_setpoint=7.2,
+            )
+            routes.update_adjusting_state_for_reading(
+                {"temperature": 22.0, "heating_tank_temperature": 38.0, "dissolved_oxygen": 7.2},
+                targets=targets,
+            )
+            self.assertFalse(piUtils.heaterActive)
+            self.assertFalse(piUtils._heating_tank_adjusting)
+
+            # 2nd and 3rd readings within 2.0C threshold (38.0C, 38.5C) -> heater stays OFF,
+            # adjusting clears and startup transitions to MAIN_ADJUST to continue system operations
+            for temp_val in (38.0, 38.5):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
@@ -94,31 +137,30 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
-                self.assertTrue(piUtils.heaterActive)
-                self.assertTrue(piUtils._heating_tank_adjusting)
-                self.assertFalse(piUtils._startup_heating_tank_ready)
-                self.assertEqual(piUtils.heatingValvePosition, 0)
+                routes.update_adjusting_state_for_reading(
+                    {"temperature": 22.0, "heating_tank_temperature": temp_val, "dissolved_oxygen": 7.2},
+                    targets=targets,
+                )
+                self.assertFalse(piUtils.heaterActive)
 
-            # Reaches 39.5C (setpoint - 0.5C) -> heater turns OFF immediately, adjusting completes!
-            piUtils.run_automated_control_cycle(
-                temperature=22.0,
-                temp_setpoint=26.0,
-                secondary_temp=22.0,
-                heating_tank_temp=39.5,
-                heating_tank_setpoint=40.0,
-                do_level=7.2,
-                do_setpoint=7.2,
-            )
-            self.assertFalse(piUtils.heaterActive)
-            self.assertFalse(piUtils._heating_tank_adjusting)
             self.assertTrue(piUtils._startup_heating_tank_ready)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
+            self.assertFalse(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
+            self.assertFalse(routes.IS_SYSTEM_START["heating_tank_temperature"])
 
-            # Post-adjusting regulation reverts to 2.0C threshold:
-            # Stays OFF at 39.4C, 38.5C, 38.0C even for 3+ readings
-            for temp_val in (39.4, 39.0, 38.5, 38.0, 38.0, 38.0):
-                piUtils.applyHeatingTankControl(heating_tank_temp=temp_val, setpoint=40.0)
-                self.assertFalse(piUtils.heaterActive)
+            # Main tank operations now proceed normally (3 low main tank readings open heating valve)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=22.0,
+                    temp_setpoint=26.0,
+                    secondary_temp=22.0,
+                    heating_tank_temp=38.5,
+                    heating_tank_setpoint=40.0,
+                    do_level=7.2,
+                    do_setpoint=7.2,
+                )
+            self.assertEqual(piUtils.heatingValvePosition, 100)
+            self.assertFalse(piUtils.heaterActive)
 
             # Drops below 38.0C (37.9C) for 3 consecutive readings -> turns back ON
             for _ in range(2):
@@ -127,58 +169,92 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
             piUtils.applyHeatingTankControl(heating_tank_temp=37.9, setpoint=40.0)
             self.assertTrue(piUtils.heaterActive)
 
-            # During normal regulation, turns OFF immediately at >= 38.0C (2.0C threshold)
+            # Turns OFF immediately at >= 38.0C (2.0C threshold)
             piUtils.applyHeatingTankControl(heating_tank_temp=38.0, setpoint=40.0)
             self.assertFalse(piUtils.heaterActive)
         finally:
             piUtils.cancel_pump_timers()
+            routes.SETPOINT_UPDATED_AT.update(orig_times)
+            routes.IS_SYSTEM_START.update(orig_start)
+            routes.SETPOINT_ADJUSTING.update(orig_adj)
+            routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK.update(orig_streak)
 
-    def test_setpoint_change_adjusting_enables_heater_within_2c_until_minus_0_5c(self):
+    def test_setpoint_change_adjusting_uses_2c_threshold_and_skips_adjusting_when_within_2c(self):
         """
-        When the user updates heating_tank_setpoint (via API or set_heating_tank_setpoint)
-        and the current heating tank temp is within 2.0C below the new setpoint (e.g. 34.0C
-        for a 35.0C setpoint), the heater must enable until reaching setpoint - 0.5C (34.5C),
-        then immediately turn OFF and revert to normal 2.0C hysteresis.
+        When the user updates heating_tank_setpoint:
+        - If current tank temp is already within 2.0C (e.g. 33.0C or 33.5C for 35.0C setpoint),
+          heater must NOT turn on and SETPOINT_ADJUSTING['heating_tank_temperature'] is False.
+        - If current tank temp is below setpoint - 2.0C (e.g. 32.5C for 35.0C), heater activates
+          after 3 readings, turns OFF immediately at 33.0C (-2.0C), and clears adjusting after
+          3 readings within 2.0C.
         """
-        self.client.post("/api/controls/sliders", json={"temperature_setpoint": 26.0})
-        res = self.client.post("/api/controls/sliders", json={"heating_tank_setpoint": 35.0})
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(piUtils.heatingTankSetpoint, 35.0)
-        self.assertTrue(piUtils._heating_tank_adjusting)
+        orig_times = dict(routes.SETPOINT_UPDATED_AT)
+        orig_start = dict(routes.IS_SYSTEM_START)
+        orig_adj = dict(routes.SETPOINT_ADJUSTING)
+        orig_streak = dict(routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK)
+        try:
+            self.client.post("/api/controls/sliders", json={"temperature_setpoint": 26.0})
 
-        # Tank is at 33.5C (within 2.0C of 35.0C since 35.0 - 2.0 = 33.0, and below 34.5C)
-        piUtils.applyHeatingTankControl(heating_tank_temp=33.5, setpoint=35.0)
-        piUtils.applyHeatingTankControl(heating_tank_temp=33.6, setpoint=35.0)
-        self.assertFalse(piUtils.heaterActive)
+            # Case 1: Tank already at 33.5C (within 2.0C of 35.0C) -> NOT adjusting, heater stays OFF
+            with patch.object(
+                routes,
+                "get_latest_reading",
+                return_value={"temperature": 26.0, "heating_tank_temperature": 33.5, "dissolved_oxygen": 7.2},
+            ):
+                res = self.client.post("/api/controls/sliders", json={"heating_tank_setpoint": 35.0})
+                self.assertEqual(res.status_code, 200)
+                self.assertFalse(res.get_json()["adjusting_state"]["heating_tank_temperature"])
 
-        # 3rd consecutive reading < 34.5C -> heater turns ON
-        piUtils.applyHeatingTankControl(heating_tank_temp=33.8, setpoint=35.0)
-        self.assertTrue(piUtils.heaterActive)
+            for _ in range(4):
+                piUtils.applyHeatingTankControl(heating_tank_temp=33.5, setpoint=35.0)
+                self.assertFalse(piUtils.heaterActive)
+            self.assertFalse(piUtils._heating_tank_adjusting)
 
-        # Still below 34.5C -> stays ON
-        piUtils.applyHeatingTankControl(heating_tank_temp=34.4, setpoint=35.0)
-        self.assertTrue(piUtils.heaterActive)
+            # Case 2: Tank at 32.5C (< 35.0 - 2.0 = 33.0C) when raising setpoint to 36.0C -> Adjusting!
+            with patch.object(
+                routes,
+                "get_latest_reading",
+                return_value={"temperature": 26.0, "heating_tank_temperature": 32.5, "dissolved_oxygen": 7.2},
+            ):
+                res = self.client.post("/api/controls/sliders", json={"heating_tank_setpoint": 36.0})
+                self.assertEqual(res.status_code, 200)
+                self.assertTrue(res.get_json()["adjusting_state"]["heating_tank_temperature"])
 
-        # Reaches 34.5C (setpoint - 0.5C) -> turns OFF immediately and exits adjusting phase
-        piUtils.applyHeatingTankControl(heating_tank_temp=34.5, setpoint=35.0)
-        self.assertFalse(piUtils.heaterActive)
-        self.assertFalse(piUtils._heating_tank_adjusting)
-
-        # Subsequent cooling to 33.5C (within 2.0C threshold of 35.0C) stays OFF in normal regulation
-        for _ in range(4):
-            piUtils.applyHeatingTankControl(heating_tank_temp=33.5, setpoint=35.0)
+            # 3 readings below 34.0C (36.0 - 2.0) turn heater ON
+            piUtils.applyHeatingTankControl(heating_tank_temp=32.5, setpoint=36.0)
+            piUtils.applyHeatingTankControl(heating_tank_temp=33.0, setpoint=36.0)
             self.assertFalse(piUtils.heaterActive)
+            piUtils.applyHeatingTankControl(heating_tank_temp=33.9, setpoint=36.0)
+            self.assertTrue(piUtils.heaterActive)
 
-    def test_adjusting_does_not_enable_heater_when_already_within_0_5c_of_setpoint(self):
+            # Reaches 34.0C (setpoint - 2.0C) -> turns OFF immediately and exits heater adjusting phase
+            piUtils.applyHeatingTankControl(heating_tank_temp=34.0, setpoint=36.0)
+            self.assertFalse(piUtils.heaterActive)
+            self.assertFalse(piUtils._heating_tank_adjusting)
+
+            # 3 readings at 34.0C clear SETPOINT_ADJUSTING
+            for _ in range(3):
+                routes.update_adjusting_state_for_reading(
+                    {"heating_tank_temperature": 34.0},
+                    targets={"heating_tank_setpoint": 36.0},
+                )
+            self.assertFalse(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
+        finally:
+            routes.SETPOINT_UPDATED_AT.update(orig_times)
+            routes.IS_SYSTEM_START.update(orig_start)
+            routes.SETPOINT_ADJUSTING.update(orig_adj)
+            routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK.update(orig_streak)
+
+    def test_adjusting_does_not_enable_heater_when_already_within_2c_of_setpoint(self):
         """
-        If heating tank is already >= setpoint - 0.5C (e.g. 39.5C or 39.7C for 40.0C setpoint),
-        heater must NOT turn on during adjusting phase and adjusting clears immediately.
+        If heating tank is already >= setpoint - 2.0C (e.g. 38.0C or 38.5C for 40.0C setpoint),
+        heater must NOT turn on during adjusting phase and adjusting clears.
         """
         piUtils.set_heating_tank_setpoint(40.0)
         self.assertTrue(piUtils._heating_tank_adjusting)
 
-        for _ in range(3):
-            piUtils.applyHeatingTankControl(heating_tank_temp=39.5, setpoint=40.0)
+        for temp_val in (38.0, 38.5, 39.0):
+            piUtils.applyHeatingTankControl(heating_tank_temp=temp_val, setpoint=40.0)
             self.assertFalse(piUtils.heaterActive)
         self.assertFalse(piUtils._heating_tank_adjusting)
 
@@ -191,12 +267,12 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
         piUtils.exit_maintenance_mode()
         self.assertTrue(piUtils._heating_tank_adjusting)
 
-        # Still heats within 2C threshold up to 39.5C after leaving maintenance mode
+        # Heats below -2.0C (37.5C) and turns OFF immediately at -2.0C (38.0C) after leaving maintenance mode
         for _ in range(3):
-            piUtils.applyHeatingTankControl(heating_tank_temp=38.5, setpoint=40.0)
+            piUtils.applyHeatingTankControl(heating_tank_temp=37.5, setpoint=40.0)
         self.assertTrue(piUtils.heaterActive)
 
-        piUtils.applyHeatingTankControl(heating_tank_temp=39.5, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=38.0, setpoint=40.0)
         self.assertFalse(piUtils.heaterActive)
         self.assertFalse(piUtils._heating_tank_adjusting)
 
@@ -354,6 +430,46 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(piUtils.heatingValvePosition, 0)
+        finally:
+            piUtils.cancel_pump_timers()
+            routes.SETPOINT_UPDATED_AT.update(orig_times)
+            routes.IS_SYSTEM_START.update(orig_start)
+            routes.SETPOINT_ADJUSTING.update(orig_adj)
+
+    def test_exiting_startup_maintenance_clears_adjusting_when_heating_tank_within_2c_threshold(self):
+        """
+        When exiting initial startup maintenance mode, if the latest heating tank
+        temperature is already within the 2.0C threshold (e.g. 38.0C or 38.5C for 40.0C setpoint),
+        SETPOINT_ADJUSTING['heating_tank_temperature'] starts as False.
+        """
+        orig_times = dict(routes.SETPOINT_UPDATED_AT)
+        orig_start = dict(routes.IS_SYSTEM_START)
+        orig_adj = dict(routes.SETPOINT_ADJUSTING)
+        try:
+            for ht_temp in (38.0, 38.5, 40.0):
+                piUtils.initialize_system_for_startup(self.app)
+                sliders = {
+                    "temperature_setpoint": 26.0,
+                    "heating_tank_setpoint": 40.0,
+                    "dissolved_oxygen_setpoint": 7.2,
+                    "led_intensity": 1000.0,
+                }
+                latest = {
+                    "temperature": 26.0,
+                    "heating_tank_temperature": ht_temp,
+                    "dissolved_oxygen": 7.2,
+                }
+                with patch.object(routes, "get_control_settings", return_value=sliders), \
+                     patch.object(routes, "get_latest_reading", return_value=latest):
+                    res = self.client.post("/api/maintenance/mode", json={"active": False})
+                    self.assertEqual(res.status_code, 200)
+
+                self.assertFalse(
+                    routes.SETPOINT_ADJUSTING["heating_tank_temperature"],
+                    f"Expected not adjusting at {ht_temp}C for 40.0C setpoint",
+                )
+                self.assertFalse(routes.IS_SYSTEM_START["heating_tank_temperature"])
+                piUtils.cancel_pump_timers()
         finally:
             piUtils.cancel_pump_timers()
             routes.SETPOINT_UPDATED_AT.update(orig_times)
