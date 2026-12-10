@@ -221,6 +221,9 @@
 
     const step = recent.length > MAX_POINTS ? Math.ceil(recent.length / MAX_POINTS) : 1;
     const sampled = step > 1 ? recent.filter((_, i) => i % step === 0) : recent;
+    if (step > 1 && recent.length > 0 && sampled[sampled.length - 1] !== recent[recent.length - 1]) {
+      sampled.push(recent[recent.length - 1]);
+    }
 
     return sampled.map((r) => {
       const point = { timestamp: r.timestamp, label: timeLabel(r.timestamp) };
@@ -364,8 +367,14 @@
       const current = validPoints.length > 0 ? Number(validPoints[validPoints.length - 1]) : null;
       const prev = validPoints.length > 1 ? Number(validPoints[validPoints.length - 2]) : null;
       let condition = conditionFor(metric, current);
-      if (window.HatcheryRateOfChange && typeof window.HatcheryRateOfChange.isRateOfChangeAdjusting === "function") {
-        if ((metric === "temperature" || metric === "dissolved_oxygen") && window.HatcheryRateOfChange.isRateOfChangeAdjusting(metric, current)) {
+      if (window.HatcheryRateOfChange && (metric === "temperature" || metric === "dissolved_oxygen")) {
+        const isAdjusting =
+          typeof window.HatcheryRateOfChange.isMetricAdjusting === "function"
+            ? window.HatcheryRateOfChange.isMetricAdjusting(metric)
+            : typeof window.HatcheryRateOfChange.isRateOfChangeAdjusting === "function"
+            ? window.HatcheryRateOfChange.isRateOfChangeAdjusting(metric, current, { readOnly: true })
+            : false;
+        if (isAdjusting) {
           condition = "adjusting";
         }
       }
@@ -410,8 +419,14 @@
       const validPoints = points.map(p => p[metric]).filter(v => v !== null && v !== undefined && !Number.isNaN(Number(v)));
       const current = validPoints.length > 0 ? Number(validPoints[validPoints.length - 1]) : null;
       let condition = conditionFor(metric, current);
-      if (window.HatcheryRateOfChange && typeof window.HatcheryRateOfChange.isRateOfChangeAdjusting === "function") {
-        if ((metric === "temperature" || metric === "dissolved_oxygen") && window.HatcheryRateOfChange.isRateOfChangeAdjusting(metric, current)) {
+      if (window.HatcheryRateOfChange && (metric === "temperature" || metric === "dissolved_oxygen")) {
+        const isAdjusting =
+          typeof window.HatcheryRateOfChange.isMetricAdjusting === "function"
+            ? window.HatcheryRateOfChange.isMetricAdjusting(metric)
+            : typeof window.HatcheryRateOfChange.isRateOfChangeAdjusting === "function"
+            ? window.HatcheryRateOfChange.isRateOfChangeAdjusting(metric, current, { readOnly: true })
+            : false;
+        if (isAdjusting) {
           condition = "adjusting";
         }
       }
@@ -704,6 +719,12 @@
   window.addEventListener("hatchery:thresholds", (event) => {
     setThresholds(event.detail || []);
     Object.values(charts).forEach((chart) => chart.update());
+    const points = summarizeHistory(currentReadings, currentRange);
+    updateKpiCards(points);
+    updateChartStatusBadges(points);
+  });
+
+  window.addEventListener("hatchery:adjusting-updated", () => {
     const points = summarizeHistory(currentReadings, currentRange);
     updateKpiCards(points);
     updateChartStatusBadges(points);

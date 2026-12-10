@@ -62,6 +62,26 @@
   const STORAGE_KEY_THRESHOLDS = "hatchery:thresholds";
   const ALLOWED_ADJUSTING_TIME_MS = null; // No timer to stop adjusting status; adjusting persists until setpoint is reached
   const MAX_TRANSITION_MS = null;
+  const ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED = 3;
+  let controlsSyncPending = false;
+  let hasSyncedControls = false;
+  let latestReadingSeq = 0;
+  let activeEvalReadingSeq = null;
+
+  function getReadingSeqFor(reading) {
+    if (!reading) return null;
+    if (reading === latestReading) return latestReadingSeq;
+    if (
+      latestReading &&
+      reading.id !== undefined &&
+      reading.id !== null &&
+      latestReading.id === reading.id
+    ) {
+      return latestReadingSeq;
+    }
+    latestReadingSeq += 1;
+    return latestReadingSeq;
+  }
 
   function getStoredItem(key) {
     try {
@@ -115,6 +135,8 @@
       stalledCount: 0,
       wrongDirectionCount: 0,
       lastRate: 0,
+      optimalStreak: 0,
+      lastStreakReadingKey: null,
     },
     heating_tank_temperature: {
       targetSetpoint: 40.0,
@@ -127,6 +149,8 @@
       stalledCount: 0,
       wrongDirectionCount: 0,
       lastRate: 0,
+      optimalStreak: 0,
+      lastStreakReadingKey: null,
     },
     dissolved_oxygen: {
       targetSetpoint: 7.2,
@@ -139,6 +163,8 @@
       stalledCount: 0,
       wrongDirectionCount: 0,
       lastRate: 0,
+      optimalStreak: 0,
+      lastStreakReadingKey: null,
     },
   };
 
@@ -168,6 +194,8 @@
             tracker.stalledCount = Number(saved.stalledCount) || 0;
             tracker.wrongDirectionCount = Number(saved.wrongDirectionCount) || 0;
             tracker.lastRate = Number(saved.lastRate) || 0;
+            tracker.optimalStreak = Number(saved.optimalStreak) || 0;
+            tracker.lastStreakReadingKey = null;
           }
         });
       }
@@ -229,14 +257,18 @@
         currentVal > tracker.targetSetpoint;
 
       if (
-        (currentVal !== null && Math.abs(currentVal - tracker.targetSetpoint) < warning_limit) ||
-        isStartupHeatingTankAboveSetpoint
+        isStartupHeatingTankAboveSetpoint ||
+        (!hasServerAdjusting &&
+          currentVal !== null &&
+          Math.abs(currentVal - tracker.targetSetpoint) < warning_limit)
       ) {
         tracker.active = false;
         tracker.isSystemStart = false;
         tracker.hasReachedSetpoint = true;
         tracker.readings = [];
         tracker.initialValue = null;
+        tracker.optimalStreak = 0;
+        tracker.lastStreakReadingKey = null;
       } else if (hasServerAdjusting) {
         const alreadyReachedSameSetpoint =
           !isNewSetpointTime && !targetChanged && tracker.hasReachedSetpoint && !tracker.active;
@@ -245,6 +277,8 @@
           tracker.isSystemStart = false;
           tracker.readings = [];
           tracker.initialValue = null;
+          tracker.optimalStreak = 0;
+          tracker.lastStreakReadingKey = null;
         } else {
           tracker.active = serverAdjustingState[metric];
           tracker.isSystemStart = tracker.active ? isSystemStart : false;
@@ -256,6 +290,8 @@
               tracker.stalledCount = 0;
               tracker.wrongDirectionCount = 0;
               tracker.lastRate = 0;
+              tracker.optimalStreak = 0;
+              tracker.lastStreakReadingKey = null;
             }
             activeAlertsMap.delete(metric);
             dismissedAlertKeys.delete(`${metric}_WARNING`);
@@ -268,6 +304,8 @@
           } else {
             tracker.readings = [];
             tracker.initialValue = null;
+            tracker.optimalStreak = 0;
+            tracker.lastStreakReadingKey = null;
           }
         }
       } else if (isNewSetpointTime || targetChanged) {
@@ -279,6 +317,8 @@
         tracker.stalledCount = 0;
         tracker.wrongDirectionCount = 0;
         tracker.lastRate = 0;
+        tracker.optimalStreak = 0;
+        tracker.lastStreakReadingKey = null;
 
         activeAlertsMap.delete(metric);
         dismissedAlertKeys.delete(`${metric}_WARNING`);
@@ -291,6 +331,9 @@
       }
     });
     saveSetpointTrackers();
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new CustomEvent("hatchery:adjusting-updated"));
+    }
   }
 
   /**
@@ -321,6 +364,8 @@
     tracker.stalledCount = 0;
     tracker.wrongDirectionCount = 0;
     tracker.lastRate = 0;
+    tracker.optimalStreak = 0;
+    tracker.lastStreakReadingKey = null;
 
     const isStartupHeatingTankAboveSetpoint =
       metric === "heating_tank_temperature" &&
@@ -356,16 +401,35 @@
     saveSetpointTrackers();
   }
 
+  function isMetricAdjusting(metric) {
+    const tracker = setpointTrackers[metric];
+    return Boolean(tracker && tracker.active);
+  }
+
   /**
    * Check adjusting status for temperature and DO following a setpoint change.
-   * Critical/warning alerts are not triggered by the parameter until it has reached its setpoint;
+   * Critical/warning alerts are not triggered by the parameter until it has reached its setpoint
+   * (verified over 3 consecutive in-band readings so transient spikes do not flip Adjusting to Critical);
    * there is no timer to stop the adjusting status. Once the parameter has reached within its setpoint,
    * adjusting ends, and any subsequent deviation will trigger an alarm.
    */
-  function isRateOfChangeAdjusting(metric, currentValue) {
+  function isRateOfChangeAdjusting(metric, currentValue, options = null) {
     const tracker = setpointTrackers[metric];
     if (!tracker || !tracker.active) {
       return false;
+    }
+
+    if (options && options.readOnly) {
+      return true;
+    }
+
+    if (
+      controlsSyncPending ||
+      (window.HatcheryMaintenance &&
+        typeof window.HatcheryMaintenance.isMaintenanceActive === "function" &&
+        window.HatcheryMaintenance.isMaintenanceActive())
+    ) {
+      return true;
     }
 
     const val = Number(currentValue);
@@ -379,14 +443,13 @@
     }
     const diff = Math.abs(val - tracker.targetSetpoint);
 
-    // 1. If within warning limit of setpoint (or heating tank is already above setpoint at startup),
-    //    target optimal/ready state has been reached and adjusting is cleared
+    // Heating tank already above setpoint at startup clears immediately
     const isStartupHeatingTankAboveSetpoint =
       metric === "heating_tank_temperature" &&
       Boolean(tracker.isSystemStart) &&
       val > tracker.targetSetpoint;
 
-    if (diff < warning_limit || isStartupHeatingTankAboveSetpoint) {
+    if (isStartupHeatingTankAboveSetpoint) {
       tracker.active = false;
       tracker.hasReachedSetpoint = true;
       tracker.isSystemStart = false;
@@ -394,8 +457,55 @@
       tracker.initialValue = null;
       tracker.stalledCount = 0;
       tracker.wrongDirectionCount = 0;
+      tracker.optimalStreak = 0;
+      tracker.lastStreakReadingKey = null;
       saveSetpointTrackers();
       return false;
+    }
+
+    const readingKey =
+      options && options.readingKey !== undefined
+        ? options.readingKey
+        : activeEvalReadingSeq;
+    const isDuplicateReadingEval =
+      readingKey !== null &&
+      readingKey !== undefined &&
+      tracker.lastStreakReadingKey === readingKey;
+
+    // 1. Require ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED consecutive readings within warning_limit
+    //    before permanently clearing adjusting so a single noisy spike cannot flip Adjusting -> Critical.
+    if (diff < warning_limit) {
+      if (!isDuplicateReadingEval) {
+        tracker.optimalStreak = (Number(tracker.optimalStreak) || 0) + 1;
+        if (readingKey !== null && readingKey !== undefined) {
+          tracker.lastStreakReadingKey = readingKey;
+        }
+        if (tracker.optimalStreak >= ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED) {
+          tracker.active = false;
+          tracker.hasReachedSetpoint = true;
+          tracker.isSystemStart = false;
+          tracker.readings = [];
+          tracker.initialValue = null;
+          tracker.stalledCount = 0;
+          tracker.wrongDirectionCount = 0;
+          tracker.optimalStreak = 0;
+          tracker.lastStreakReadingKey = null;
+          saveSetpointTrackers();
+          return false;
+        }
+        saveSetpointTrackers();
+      }
+      return true;
+    }
+
+    if (!isDuplicateReadingEval) {
+      if (tracker.optimalStreak !== 0) {
+        tracker.optimalStreak = 0;
+        saveSetpointTrackers();
+      }
+      if (readingKey !== null && readingKey !== undefined) {
+        tracker.lastStreakReadingKey = readingKey;
+      }
     }
 
     const now = Date.now();
@@ -798,52 +908,62 @@
       return;
     }
 
-    // When status for temp/do is adjusting, do not display adjusting in the main status indicator,
-    // but display based on the other readings (e.g. if pH and salinity are stable, display optimal;
-    // if one hits warning, display warning; etc.).
-    const nonAdjustingStates = Object.keys(metrics)
-      .filter((metric) => {
-        if (!hasValidMetricValue(metric, reading)) {
-          return true;
-        }
-        const val = Number(reading[metric]);
-        const isAdjusting =
-          (metric === "temperature" || metric === "dissolved_oxygen") &&
-          isRateOfChangeAdjusting(metric, val);
-        return !isAdjusting;
-      })
-      .map((metric) => {
-        if (!hasValidMetricValue(metric, reading)) {
-          return "neutral";
-        }
-        const val = Number(reading[metric]);
-        return conditionFor(metric, val);
-      });
+    const ownsEvalSeq = activeEvalReadingSeq === null;
+    if (ownsEvalSeq) {
+      activeEvalReadingSeq = getReadingSeqFor(reading);
+    }
+    try {
+      // When status for temp/do is adjusting, do not display adjusting in the main status indicator,
+      // but display based on the other readings (e.g. if pH and salinity are stable, display optimal;
+      // if one hits warning, display warning; etc.).
+      const nonAdjustingStates = Object.keys(metrics)
+        .filter((metric) => {
+          if (!hasValidMetricValue(metric, reading)) {
+            return true;
+          }
+          const val = Number(reading[metric]);
+          const isAdjusting =
+            (metric === "temperature" || metric === "dissolved_oxygen") &&
+            isRateOfChangeAdjusting(metric, val);
+          return !isAdjusting;
+        })
+        .map((metric) => {
+          if (!hasValidMetricValue(metric, reading)) {
+            return "neutral";
+          }
+          const val = Number(reading[metric]);
+          return conditionFor(metric, val);
+        });
 
-    const overallState = nonAdjustingStates.includes("critical")
-      ? "critical"
-      : nonAdjustingStates.includes("warning")
-      ? "warning"
-      : nonAdjustingStates.length > 0 && nonAdjustingStates.every((s) => s === "neutral")
-      ? "neutral"
-      : "optimal";
+      const overallState = nonAdjustingStates.includes("critical")
+        ? "critical"
+        : nonAdjustingStates.includes("warning")
+        ? "warning"
+        : nonAdjustingStates.length > 0 && nonAdjustingStates.every((s) => s === "neutral")
+        ? "neutral"
+        : "optimal";
 
-    indicator.classList.remove("status-warning", "status-critical", "status-neutral");
+      indicator.classList.remove("status-warning", "status-critical", "status-neutral");
 
-    if (overallState === "critical") {
-      indicator.classList.add("status-critical");
-      indicator.lastChild.textContent = " Critical";
-    } else if (overallState === "warning") {
-      indicator.classList.add("status-warning");
-      indicator.lastChild.textContent = " Warning";
-    } else if (overallState === "adjusting") {
-      indicator.classList.add("status-neutral");
-      indicator.lastChild.textContent = " Adjusting";
-    } else if (overallState === "neutral") {
-      indicator.classList.add("status-neutral");
-      indicator.lastChild.textContent = " Waiting";
-    } else {
-      indicator.lastChild.textContent = " Optimal";
+      if (overallState === "critical") {
+        indicator.classList.add("status-critical");
+        indicator.lastChild.textContent = " Critical";
+      } else if (overallState === "warning") {
+        indicator.classList.add("status-warning");
+        indicator.lastChild.textContent = " Warning";
+      } else if (overallState === "adjusting") {
+        indicator.classList.add("status-neutral");
+        indicator.lastChild.textContent = " Adjusting";
+      } else if (overallState === "neutral") {
+        indicator.classList.add("status-neutral");
+        indicator.lastChild.textContent = " Waiting";
+      } else {
+        indicator.lastChild.textContent = " Optimal";
+      }
+    } finally {
+      if (ownsEvalSeq) {
+        activeEvalReadingSeq = null;
+      }
     }
   }
 
@@ -1128,6 +1248,7 @@
   function checkAlertTriggers(reading) {
     if (!reading) return;
     if (!thresholds || !thresholds.length) return;
+    if (controlsSyncPending) return;
     if (
       window.HatcheryMaintenance &&
       typeof window.HatcheryMaintenance.isStartupMaintenance === "function" &&
@@ -1135,120 +1256,130 @@
     ) {
       return;
     }
-    const timeFormatted = formatTimestamp(reading.timestamp);
-    const timeOnlyFormatted = formatTimeOnly(reading.timestamp);
-    let newlyTriggered = false;
-
-    Object.keys(metricDisplayNames).forEach((metric) => {
-      if (!hasValidMetricValue(metric, reading)) {
-        activeAlertsMap.delete(metric);
-        previousMetricStates[metric] = "neutral";
-        return;
-      }
-      const val = Number(reading[metric]);
-      const state = conditionFor(metric, val);
-      const isAdjusting = (metric === "temperature" || metric === "dissolved_oxygen") && isRateOfChangeAdjusting(metric, val);
-      const prevState = previousMetricStates[metric];
-      const paramName = metricDisplayNames[metric];
-
-      if (isAdjusting) {
-        // Temperature or DO is adjusting toward setpoint: alarm is suppressed until setpoint is reached
-        activeAlertsMap.delete(metric);
-        dismissedAlertKeys.delete(`${metric}_WARNING`);
-        dismissedAlertKeys.delete(`${metric}_CRITICAL`);
-        dismissedAlertKeys.delete(`${metric}_Warning`);
-        dismissedAlertKeys.delete(`${metric}_Critical`);
-        previousMetricStates[metric] = "adjusting";
-        return;
-      }
-
-      if (state === "warning" || state === "critical") {
-        const statusText = state === "critical" ? "CRITICAL" : "WARNING";
-        const iconStr = state === "critical" ? "🚨" : "⚠️";
-        const messageStr =
-          state === "critical"
-            ? "Immediate action required."
-            : "Outside normal range.";
-        const currValStr = formatValue(metric, val);
-        const threshStr = getThresholdDescription(metric);
-        const alertKey = `${metric}_${statusText}`;
-
-        activeAlertsMap.set(metric, {
-          metric,
-          status: statusText,
-          parameter: paramName,
-          currentValue: val,
-          currentValueFormatted: currValStr,
-          thresholdValue: threshStr,
-          message: messageStr,
-          icon: iconStr,
-          time: timeFormatted,
-          timeOnly: timeOnlyFormatted,
-          key: alertKey,
-        });
-
-        // Only persist new notification to SQLite DB when state actually changes
-        if (prevState !== state) {
-          persistNotificationToDB({
-            parameter: paramName,
-            status: statusText,
-            current_value: val,
-            threshold_value: threshStr,
-            message: messageStr,
-            created_at: reading.timestamp,
-          });
-          newlyTriggered = true;
-        }
-      } else if (state === "optimal") {
-        activeAlertsMap.delete(metric);
-        dismissedAlertKeys.delete(`${metric}_WARNING`);
-        dismissedAlertKeys.delete(`${metric}_CRITICAL`);
-        dismissedAlertKeys.delete(`${metric}_Warning`);
-        dismissedAlertKeys.delete(`${metric}_Critical`);
-        setStoredItem(STORAGE_KEY_DISMISSED_KEYS, JSON.stringify(Array.from(dismissedAlertKeys)));
-      }
-      previousMetricStates[metric] = state;
-    });
-
-    setStoredItem(STORAGE_KEY_METRIC_STATES, JSON.stringify(previousMetricStates));
-
-    if (activeAlertsMap.size > 0) {
-      if (notificationSystemState === "minimized") {
-        // When alert is minimized, maintain minimized state even though readings are changing:
-        // keep overlay hidden and update floating widget in place
-        updateFloatingWidget();
-      } else if (notificationSystemState === "dismissed") {
-        const hasUndismissedAlert = Array.from(activeAlertsMap.values()).some(
-          (item) => !dismissedAlertKeys.has(item.key)
-        );
-        if (hasUndismissedAlert) {
-          // If a parameter reached optimal previously and has now triggered a warning/critical reading again,
-          // or a new parameter reading is detected, pop up the overlay alert
-          showOverlay();
-        } else {
-          // When alert is closed, maintain closed state while the same alert condition persists:
-          // keep both overlay and docked widget hidden, do not pop up on screen
-          hideAllAlertUI();
-        }
-      } else {
-        // Active overlay or newly triggered initial alert: display/update overlay
-        showOverlay();
-      }
-    } else {
-      hideAllAlertUI();
-      notificationSystemState = "idle";
-      dismissedAlertKeys.clear();
-      removeStoredItem(STORAGE_KEY_ALERT_STATE);
-      removeStoredItem(STORAGE_KEY_ALERT_MINIMIZED);
-      removeStoredItem(STORAGE_KEY_DOCKED_TEXT);
-      removeStoredItem(STORAGE_KEY_DISMISSED_KEYS);
+    const ownsEvalSeq = activeEvalReadingSeq === null;
+    if (ownsEvalSeq) {
+      activeEvalReadingSeq = getReadingSeqFor(reading);
     }
+    try {
+      const timeFormatted = formatTimestamp(reading.timestamp);
+      const timeOnlyFormatted = formatTimeOnly(reading.timestamp);
+      let newlyTriggered = false;
 
-    if (window.HatcherySound) {
-      if (notificationSystemState !== "dismissed" && activeAlertsMap.size > 0) {
-        window.HatcherySound.updateAlarmState(activeAlertsMap);
+      Object.keys(metricDisplayNames).forEach((metric) => {
+        if (!hasValidMetricValue(metric, reading)) {
+          activeAlertsMap.delete(metric);
+          previousMetricStates[metric] = "neutral";
+          return;
+        }
+        const val = Number(reading[metric]);
+        const state = conditionFor(metric, val);
+        const isAdjusting = (metric === "temperature" || metric === "dissolved_oxygen") && isRateOfChangeAdjusting(metric, val);
+        const prevState = previousMetricStates[metric];
+        const paramName = metricDisplayNames[metric];
+
+        if (isAdjusting) {
+          // Temperature or DO is adjusting toward setpoint: alarm is suppressed until setpoint is reached
+          activeAlertsMap.delete(metric);
+          dismissedAlertKeys.delete(`${metric}_WARNING`);
+          dismissedAlertKeys.delete(`${metric}_CRITICAL`);
+          dismissedAlertKeys.delete(`${metric}_Warning`);
+          dismissedAlertKeys.delete(`${metric}_Critical`);
+          previousMetricStates[metric] = "adjusting";
+          return;
+        }
+
+        if (state === "warning" || state === "critical") {
+          const statusText = state === "critical" ? "CRITICAL" : "WARNING";
+          const iconStr = state === "critical" ? "🚨" : "⚠️";
+          const messageStr =
+            state === "critical"
+              ? "Immediate action required."
+              : "Outside normal range.";
+          const currValStr = formatValue(metric, val);
+          const threshStr = getThresholdDescription(metric);
+          const alertKey = `${metric}_${statusText}`;
+
+          activeAlertsMap.set(metric, {
+            metric,
+            status: statusText,
+            parameter: paramName,
+            currentValue: val,
+            currentValueFormatted: currValStr,
+            thresholdValue: threshStr,
+            message: messageStr,
+            icon: iconStr,
+            time: timeFormatted,
+            timeOnly: timeOnlyFormatted,
+            key: alertKey,
+          });
+
+          // Only persist new notification to SQLite DB when state actually changes
+          if (prevState !== state) {
+            persistNotificationToDB({
+              parameter: paramName,
+              status: statusText,
+              current_value: val,
+              threshold_value: threshStr,
+              message: messageStr,
+              created_at: reading.timestamp,
+            });
+            newlyTriggered = true;
+          }
+        } else if (state === "optimal") {
+          activeAlertsMap.delete(metric);
+          dismissedAlertKeys.delete(`${metric}_WARNING`);
+          dismissedAlertKeys.delete(`${metric}_CRITICAL`);
+          dismissedAlertKeys.delete(`${metric}_Warning`);
+          dismissedAlertKeys.delete(`${metric}_Critical`);
+          setStoredItem(STORAGE_KEY_DISMISSED_KEYS, JSON.stringify(Array.from(dismissedAlertKeys)));
+        }
+        previousMetricStates[metric] = state;
+      });
+
+      setStoredItem(STORAGE_KEY_METRIC_STATES, JSON.stringify(previousMetricStates));
+
+      if (activeAlertsMap.size > 0) {
+        if (notificationSystemState === "minimized") {
+          // When alert is minimized, maintain minimized state even though readings are changing:
+          // keep overlay hidden and update floating widget in place
+          updateFloatingWidget();
+        } else if (notificationSystemState === "dismissed") {
+          const hasUndismissedAlert = Array.from(activeAlertsMap.values()).some(
+            (item) => !dismissedAlertKeys.has(item.key)
+          );
+          if (hasUndismissedAlert) {
+            // If a parameter reached optimal previously and has now triggered a warning/critical reading again,
+            // or a new parameter reading is detected, pop up the overlay alert
+            showOverlay();
+          } else {
+            // When alert is closed, maintain closed state while the same alert condition persists:
+            // keep both overlay and docked widget hidden, do not pop up on screen
+            hideAllAlertUI();
+          }
+        } else {
+          // Active overlay or newly triggered initial alert: display/update overlay
+          showOverlay();
+        }
       } else {
-        window.HatcherySound.stopAllAudio();
+        hideAllAlertUI();
+        notificationSystemState = "idle";
+        dismissedAlertKeys.clear();
+        removeStoredItem(STORAGE_KEY_ALERT_STATE);
+        removeStoredItem(STORAGE_KEY_ALERT_MINIMIZED);
+        removeStoredItem(STORAGE_KEY_DOCKED_TEXT);
+        removeStoredItem(STORAGE_KEY_DISMISSED_KEYS);
+      }
+
+      if (window.HatcherySound) {
+        if (notificationSystemState !== "dismissed" && activeAlertsMap.size > 0) {
+          window.HatcherySound.updateAlarmState(activeAlertsMap);
+        } else {
+          window.HatcherySound.stopAllAudio();
+        }
+      }
+    } finally {
+      if (ownsEvalSeq) {
+        activeEvalReadingSeq = null;
       }
     }
   }
@@ -1338,19 +1469,30 @@
   }
 
   function updateGauges(reading) {
+    const seq = getReadingSeqFor(reading);
     latestReading = reading;
-    Object.keys(metrics).forEach((metric) => updateGauge(metric, reading));
-    Object.keys(extraGaugeMetrics).forEach((metric) => updateGauge(metric, reading));
-    if (reading && reading.thermal_status) {
-      updateThermalIndicators(reading.thermal_status);
-    } else if (reading && (reading.heater_on !== undefined || reading.cooler_on !== undefined)) {
-      updateThermalIndicators({
-        heater_on: reading.heater_on,
-        cooler_on: reading.cooler_on,
-      });
+    const ownsEvalSeq = activeEvalReadingSeq === null;
+    if (ownsEvalSeq) {
+      activeEvalReadingSeq = seq;
     }
-    updateNavStatus(reading);
-    checkAlertTriggers(reading);
+    try {
+      Object.keys(metrics).forEach((metric) => updateGauge(metric, reading));
+      Object.keys(extraGaugeMetrics).forEach((metric) => updateGauge(metric, reading));
+      if (reading && reading.thermal_status) {
+        updateThermalIndicators(reading.thermal_status);
+      } else if (reading && (reading.heater_on !== undefined || reading.cooler_on !== undefined)) {
+        updateThermalIndicators({
+          heater_on: reading.heater_on,
+          cooler_on: reading.cooler_on,
+        });
+      }
+      updateNavStatus(reading);
+      checkAlertTriggers(reading);
+    } finally {
+      if (ownsEvalSeq) {
+        activeEvalReadingSeq = null;
+      }
+    }
   }
 
   function metricStats(metric, readings) {
@@ -1463,7 +1605,7 @@
       });
       renderThresholds();
       updateAllSetpointOverlays();
-      if (latestReading) {
+      if (latestReading && !controlsSyncPending) {
         checkAlertTriggers(latestReading);
       }
       window.dispatchEvent(new CustomEvent("hatchery:thresholds", { detail: thresholds }));
@@ -1569,6 +1711,9 @@
   }
 
   async function loadControls() {
+    if (!hasSyncedControls) {
+      controlsSyncPending = true;
+    }
     try {
       const response = await fetch("/api/controls");
       if (!response.ok) {
@@ -1579,7 +1724,21 @@
         Object.entries(payload.sliders).forEach(([key, value]) => {
           controlState[key] = Number(value);
         });
+        if (payload.sliders.temperature_setpoint !== undefined) {
+          upsertThresholdValue("temperature", Number(payload.sliders.temperature_setpoint));
+        }
+        if (payload.sliders.heating_tank_setpoint !== undefined) {
+          upsertThresholdValue("heating_tank_temperature", Number(payload.sliders.heating_tank_setpoint));
+        }
+        if (payload.sliders.dissolved_oxygen_setpoint !== undefined) {
+          upsertThresholdValue("dissolved_oxygen", Number(payload.sliders.dissolved_oxygen_setpoint));
+        }
+        hasSyncedControls = true;
+        controlsSyncPending = false;
         updateSliders(payload.sliders, payload.setpoint_times, payload.is_system_start, payload.adjusting_state);
+        if (latestReading) {
+          updateGauges(latestReading);
+        }
       }
       if (payload.thermal_status) {
         updateThermalIndicators(payload.thermal_status);
@@ -1596,6 +1755,8 @@
       }
     } catch (e) {
       console.warn("[DASHBOARD] Failed to load controls:", e);
+    } finally {
+      controlsSyncPending = false;
     }
   }
 
@@ -1944,10 +2105,10 @@
       updateSocketStatus(true);
       window.dispatchEvent(new CustomEvent("hatchery:socket-connected"));
       try {
+        await loadControls();
         if (!isEditingThresholds()) {
           await loadThresholds();
         }
-        await loadControls();
         await loadLatestReading();
       } catch (e) {
         console.warn("[DASHBOARD] Socket connect sync error:", e);
@@ -1963,27 +2124,23 @@
     socket.on("controls_updated", (data) => {
       if (!data) return;
       if (data.sliders) {
+        if (data.setpoint_times || data.adjusting_state) {
+          hasSyncedControls = true;
+          controlsSyncPending = false;
+        }
         Object.entries(data.sliders).forEach(([key, value]) => {
           controlState[key] = Number(value);
         });
-        updateSliders(data.sliders, data.setpoint_times, data.is_system_start, data.adjusting_state);
         if (data.sliders.temperature_setpoint !== undefined) {
-          const tItem = thresholds.find((t) => t.metric === "temperature");
-          if (tItem) {
-            tItem.min_value = Number(data.sliders.temperature_setpoint);
-            tItem.max_value = Number(data.sliders.temperature_setpoint);
-          }
+          upsertThresholdValue("temperature", Number(data.sliders.temperature_setpoint));
         }
         if (data.sliders.heating_tank_setpoint !== undefined) {
           upsertThresholdValue("heating_tank_temperature", Number(data.sliders.heating_tank_setpoint));
         }
         if (data.sliders.dissolved_oxygen_setpoint !== undefined) {
-          const doItem = thresholds.find((t) => t.metric === "dissolved_oxygen");
-          if (doItem) {
-            doItem.min_value = Number(data.sliders.dissolved_oxygen_setpoint);
-            doItem.max_value = Number(data.sliders.dissolved_oxygen_setpoint);
-          }
+          upsertThresholdValue("dissolved_oxygen", Number(data.sliders.dissolved_oxygen_setpoint));
         }
+        updateSliders(data.sliders, data.setpoint_times, data.is_system_start, data.adjusting_state);
         window.dispatchEvent(new CustomEvent("hatchery:thresholds", { detail: thresholds }));
         if (latestReading) {
           checkAlertTriggers(latestReading);
@@ -2240,7 +2397,8 @@
     bindFullscreenUI();
     bindSocket();
     try {
-      await Promise.allSettled([loadControls(), loadThresholds()]);
+      await loadControls();
+      await loadThresholds();
       await loadLatestReading();
     } catch (e) {
       console.warn("[DASHBOARD] Init sync error:", e);
@@ -2253,8 +2411,10 @@
   if (typeof window !== "undefined") {
     window.HatcheryRateOfChange = {
       ALLOWED_ADJUSTING_TIME_MS,
+      ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED,
       setpointTrackers,
       recordSetpointChange,
+      isMetricAdjusting,
       isRateOfChangeAdjusting,
       syncSetpointTimes,
       updateNavStatus,

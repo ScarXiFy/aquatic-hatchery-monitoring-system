@@ -70,24 +70,26 @@ class TestWarningPersistenceAcrossNavigation(unittest.TestCase):
         }
 
         # Step 1: Heating tank is still cold (30C), while main tank temp is optimal (26.2C, diff=0.2 < 1.0)
-        # and DO is optimal on the gauge (6.8 mg/L, diff=0.4 < 0.5, yet > 0.3 DO_TOLERANCE).
-        piUtils.run_automated_control_cycle(
-            temperature=26.2,
-            temp_setpoint=26.0,
-            secondary_temp=26.2,
-            heating_tank_temp=30.0,
-            heating_tank_setpoint=40.0,
-            do_level=6.8,
-            do_setpoint=7.2,
-        )
-        routes.update_adjusting_state_for_reading(
-            {
-                "temperature": 26.2,
-                "heating_tank_temperature": 30.0,
-                "dissolved_oxygen": 6.8,
-            },
-            targets=targets,
-        )
+        # and DO is optimal on the gauge (6.8 mg/L, diff=0.4 < 0.5, yet > 0.3 DO_TOLERANCE)
+        # for 3 consecutive readings to clear adjusting.
+        for _ in range(routes.ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED):
+            piUtils.run_automated_control_cycle(
+                temperature=26.2,
+                temp_setpoint=26.0,
+                secondary_temp=26.2,
+                heating_tank_temp=30.0,
+                heating_tank_setpoint=40.0,
+                do_level=6.8,
+                do_setpoint=7.2,
+            )
+            routes.update_adjusting_state_for_reading(
+                {
+                    "temperature": 26.2,
+                    "heating_tank_temperature": 30.0,
+                    "dissolved_oxygen": 6.8,
+                },
+                targets=targets,
+            )
 
         # Hardware startup flags still gate valves/startup completion,
         # while UI adjusting flags clear for metrics already in their optimal bands.
@@ -149,24 +151,25 @@ class TestWarningPersistenceAcrossNavigation(unittest.TestCase):
         }
 
         # Temp reaches 26.7C (< 1.0C optimal band, but >= 0.5C TEMP_TOLERANCE),
-        # DO reaches 6.8 mg/L (< 0.5 optimal band, but > 0.3 DO_TOLERANCE).
-        piUtils.run_automated_control_cycle(
-            temperature=26.7,
-            temp_setpoint=26.0,
-            secondary_temp=26.7,
-            heating_tank_temp=40.0,
-            heating_tank_setpoint=40.0,
-            do_level=6.8,
-            do_setpoint=7.2,
-        )
-        routes.update_adjusting_state_for_reading(
-            {
-                "temperature": 26.7,
-                "heating_tank_temperature": 40.0,
-                "dissolved_oxygen": 6.8,
-            },
-            targets=targets,
-        )
+        # DO reaches 6.8 mg/L (< 0.5 optimal band, but > 0.3 DO_TOLERANCE) for 3 consecutive readings.
+        for _ in range(routes.ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED):
+            piUtils.run_automated_control_cycle(
+                temperature=26.7,
+                temp_setpoint=26.0,
+                secondary_temp=26.7,
+                heating_tank_temp=40.0,
+                heating_tank_setpoint=40.0,
+                do_level=6.8,
+                do_setpoint=7.2,
+            )
+            routes.update_adjusting_state_for_reading(
+                {
+                    "temperature": 26.7,
+                    "heating_tank_temperature": 40.0,
+                    "dissolved_oxygen": 6.8,
+                },
+                targets=targets,
+            )
         self.assertFalse(routes.SETPOINT_ADJUSTING["temperature"])
         self.assertFalse(routes.SETPOINT_ADJUSTING["dissolved_oxygen"])
 

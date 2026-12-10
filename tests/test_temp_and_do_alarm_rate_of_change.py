@@ -111,10 +111,13 @@ for (let val of [26.15, 26.30, 26.48, 26.65, 26.85]) {
   assert.strictEqual(isRateOfChangeAdjusting("temperature", val), true, `Alarm must stay suppressed at ${val}°C`);
 }
 
-// 4. Target reached (< 1.0 diff from 28.0, e.g. 27.05°C)
-simulatedNow += 3000;
-let reachedResult = isRateOfChangeAdjusting("temperature", 27.05);
-assert.strictEqual(reachedResult, false, "Should complete adjusting once target band is reached");
+// 4. Target reached (< 1.0 diff from 28.0, e.g. 27.05°C) after 3 consecutive readings
+let reachedResult = true;
+for (let i = 0; i < 3; i++) {
+  simulatedNow += 3000;
+  reachedResult = isRateOfChangeAdjusting("temperature", 27.05);
+}
+assert.strictEqual(reachedResult, false, "Should complete adjusting once target band is reached for 3 consecutive readings");
 assert.strictEqual(setpointTrackers.temperature.active, false, "Tracker should be inactive once reached");
 
 // 5. Readings with reverse drift or slow progress remain adjusting until setpoint reached
@@ -134,10 +137,13 @@ for (let i = 0; i < 15; i++) {
 }
 assert.strictEqual(setpointTrackers.temperature.active, true, "Tracker must stay active without timer limit");
 
-// Reaching setpoint completes adjusting
-simulatedNow += 3000;
-let reached29 = isRateOfChangeAdjusting("temperature", 28.5); // within 1.0 of 29.0
-assert.strictEqual(reached29, false, "Should complete adjusting once setpoint is reached");
+// Reaching setpoint completes adjusting after 3 consecutive readings
+let reached29 = true;
+for (let i = 0; i < 3; i++) {
+  simulatedNow += 3000;
+  reached29 = isRateOfChangeAdjusting("temperature", 28.5); // within 1.0 of 29.0
+}
+assert.strictEqual(reached29, false, "Should complete adjusting once setpoint is reached for 3 consecutive readings");
 assert.strictEqual(setpointTrackers.temperature.active, false, "Tracker should be inactive once reached");
 
 // Once setpoint has been reached, a subsequent deviation allows alarm to trigger
@@ -152,10 +158,13 @@ for (let val of [7.35, 7.55, 7.75, 7.95]) {
   simulatedNow += 3000;
   assert.strictEqual(isRateOfChangeAdjusting("dissolved_oxygen", val), true, `DO alarm must stay suppressed at ${val} mg/L`);
 }
-// Target reached (< 0.5 diff from 8.5)
-simulatedNow += 3000;
-let doReached = isRateOfChangeAdjusting("dissolved_oxygen", 8.1);
-assert.strictEqual(doReached, false, "DO should complete adjusting once within 0.5 mg/L");
+// Target reached (< 0.5 diff from 8.5) after 3 consecutive readings
+let doReached = true;
+for (let i = 0; i < 3; i++) {
+  simulatedNow += 3000;
+  doReached = isRateOfChangeAdjusting("dissolved_oxygen", 8.1);
+}
+assert.strictEqual(doReached, false, "DO should complete adjusting once within 0.5 mg/L for 3 consecutive readings");
 assert.strictEqual(setpointTrackers.dissolved_oxygen.active, false, "DO tracker should be inactive once reached");
 
 console.log("ALL_BEHAVIORAL_TESTS_PASSED");

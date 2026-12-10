@@ -58,12 +58,14 @@ class TestHeatingTankGauge(unittest.TestCase):
             self.assertIn("heating_tank_temperature", data["is_system_start"])
             self.assertIn("heating_tank_temperature", data["adjusting_state"])
 
-            # Simulate reaching within 1.0C of setpoint -> clears adjusting flag
+            # Simulate reaching within 1.0C of setpoint for 3 consecutive readings -> clears adjusting flag
             api_routes.SETPOINT_ADJUSTING["heating_tank_temperature"] = True
-            api_routes.update_adjusting_state_for_reading(
-                {"heating_tank_temperature": 39.5},
-                targets={"heating_tank_setpoint": 40.0},
-            )
+            api_routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+            for _ in range(api_routes.ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED):
+                api_routes.update_adjusting_state_for_reading(
+                    {"heating_tank_temperature": 39.5},
+                    targets={"heating_tank_setpoint": 40.0},
+                )
             self.assertFalse(api_routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
 
             # Updating heating_tank_setpoint via API re-evaluates adjusting state
@@ -236,6 +238,8 @@ socketHandlers.controls_updated({
 });
 const adjustingAfterSetpointChange = emitReading(39.0);
 const adjustingAtTwoBelowSetpoint = emitReading(33.0);
+emitReading(35.4);
+emitReading(35.4);
 const optimalAtNewSetpoint = emitReading(35.4);
 const warningAtNewSetpoint = emitReading(32.5);
 const criticalAtNewSetpoint = emitReading(32.0);

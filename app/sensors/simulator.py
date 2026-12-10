@@ -285,7 +285,6 @@ def start_sensor_simulator(socketio, app):
             for key, val in targets.items():
                 CONTROL_STATE["sliders"][key] = val
 
-            update_adjusting_state_for_reading(reading, targets)
             thermal_state = get_thermal_indicator_state()
             reading["heater_on"] = thermal_state["heater_on"]
             reading["cooler_on"] = thermal_state["cooler_on"]

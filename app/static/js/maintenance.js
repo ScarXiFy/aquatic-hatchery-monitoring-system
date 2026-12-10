@@ -445,12 +445,17 @@
     return Boolean(maintenanceState.active && maintenanceState.startup_maintenance);
   }
 
+  function isMaintenanceActive() {
+    return Boolean(maintenanceState.active);
+  }
+
   window.HatcheryMaintenance = {
     openModal,
     closeModal,
     applyState,
     fetchMaintenanceState,
     isStartupMaintenance,
+    isMaintenanceActive,
   };
 
   if (document.readyState === "loading") {

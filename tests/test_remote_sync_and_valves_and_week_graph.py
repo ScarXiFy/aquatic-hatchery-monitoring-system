@@ -286,8 +286,12 @@ for (let i = 0; i < 20; i++) {
 simulatedNow = bootTime + (60 * 60 * 1000);
 assert.strictEqual(isRateOfChangeAdjusting("temperature", 24.0), true, "Startup adjusting must remain active indefinitely until setpoint reached");
 
-// Now reaching setpoint (< 1.0 diff, e.g. 27.5 for setpoint 28.0)
-let tempReached = isRateOfChangeAdjusting("temperature", 27.5);
+// Now reaching setpoint (< 1.0 diff, e.g. 27.5 for setpoint 28.0) after 3 consecutive readings
+let tempReached = true;
+for (let i = 0; i < 3; i++) {
+  simulatedNow += 3000;
+  tempReached = isRateOfChangeAdjusting("temperature", 27.5);
+}
 assert.strictEqual(tempReached, false, "Should complete adjusting once setpoint is reached");
 assert.strictEqual(setpointTrackers.temperature.active, false, "Tracker should become inactive once reached");
 
@@ -458,8 +462,10 @@ socketHandlers["controls_updated"]({
 assert.strictEqual(setpointTrackers.dissolved_oxygen.targetSetpoint, 6.0, "Remote DO targetSetpoint must update to 6.0");
 assert.strictEqual(doStatusEl.textContent, "Adjusting", "Remote DO gauge must show Adjusting");
 
-// DO rises to 5.8 (within < 0.5 of new setpoint 6.0, even though 1.4 away from old 7.2)
-socketHandlers["sensor_update"]({ temperature: 26.5, dissolved_oxygen: 5.8, timestamp: new Date().toISOString() });
+// DO rises to 5.8 (within < 0.5 of new setpoint 6.0, even though 1.4 away from old 7.2) for 3 consecutive readings
+for (let i = 0; i < 3; i++) {
+  socketHandlers["sensor_update"]({ temperature: 26.5, dissolved_oxygen: 5.8, timestamp: new Date().toISOString() });
+}
 assert.strictEqual(doStatusEl.textContent, "Optimal", "Remote DO gauge must transition to Optimal once within new setpoint range");
 assert.strictEqual(tempStatusEl.textContent, "Adjusting", "Remote temp gauge should still be Adjusting toward 30");
 
@@ -534,11 +540,12 @@ console.log("REMOTE_ADJUSTING_GAUGE_SYNC_PASSED");
                 self.assertGreater(data["setpoint_times"]["temperature"], 1000)
                 self.assertEqual(data["setpoint_times"]["dissolved_oxygen"], 1000)
 
-                # Reading reaches within < 1.0 of 30.0 -> adjusting clears on server
-                routes.update_adjusting_state_for_reading(
-                    {"temperature": 29.4, "dissolved_oxygen": 5.5},
-                    saved_sliders,
-                )
+                # Reading reaches within < 1.0 of 30.0 for 3 consecutive readings -> adjusting clears on server
+                for _ in range(routes.ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED):
+                    routes.update_adjusting_state_for_reading(
+                        {"temperature": 29.4, "dissolved_oxygen": 5.5},
+                        saved_sliders,
+                    )
                 self.assertFalse(routes.SETPOINT_ADJUSTING["temperature"])
         finally:
             routes.SETPOINT_UPDATED_AT.update(orig_times)

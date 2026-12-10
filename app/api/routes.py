@@ -41,6 +41,12 @@ SETPOINT_ADJUSTING = {
     "heating_tank_temperature": True,
     "dissolved_oxygen": True,
 }
+ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED = 3
+SETPOINT_ADJUSTING_OPTIMAL_STREAK = {
+    "temperature": 0,
+    "heating_tank_temperature": 0,
+    "dissolved_oxygen": 0,
+}
 
 
 ADJUSTING_WARNING_LIMITS = (
@@ -62,6 +68,7 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
         now_ms = int(time.time() * 1000)
     for metric, slider_key, warning_limit in ADJUSTING_WARNING_LIMITS:
         SETPOINT_UPDATED_AT[metric] = now_ms
+        SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
         val = reading.get(metric) if reading else None
         target = targets.get(slider_key) if targets else None
         is_optimal = False
@@ -78,18 +85,29 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
         IS_SYSTEM_START[metric] = not is_optimal
 
 
-def update_adjusting_state_for_reading(reading, targets=None):
+def update_adjusting_state_for_reading(
+    reading,
+    targets=None,
+    consecutive_required=ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED,
+):
     """
-    Updates server-side SETPOINT_ADJUSTING flags once a sensor reading reaches
-    within the accepted optimal band of its setpoint (< 1.0°C for temperature
+    Updates server-side SETPOINT_ADJUSTING flags once consecutive sensor readings
+    reach within the accepted optimal band of its setpoint (< 1.0°C for temperature
     and heating tank temperature, < 0.5 mg/L for dissolved oxygen), or once
-    initial startup marks the parameter ready.
+    initial startup marks the parameter ready (only while IS_SYSTEM_START[metric]
+    is still True so user setpoint changes during startup are never clobbered).
+
+    Skipped while maintenance mode is active so manual testing/flushing cannot
+    prematurely clear an active adjusting state.
 
     Never flips SETPOINT_ADJUSTING[metric] back from False to True on sensor ticks
     so a parameter that already reached its optimal range and later drifted into
     Warning/Critical stays Warning/Critical across page navigations (e.g. Home ->
     View Graphs -> Home).
     """
+    if piUtils.is_maintenance_mode():
+        return
+
     if piUtils.is_startup_adjusting():
         startup_ready = {
             "heating_tank_temperature": bool(piUtils._startup_heating_tank_ready),
@@ -97,16 +115,19 @@ def update_adjusting_state_for_reading(reading, targets=None):
             "dissolved_oxygen": bool(piUtils._startup_do_ready),
         }
         for metric, ready in startup_ready.items():
-            if ready:
+            if ready and IS_SYSTEM_START.get(metric):
                 SETPOINT_ADJUSTING[metric] = False
                 IS_SYSTEM_START[metric] = False
+                SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
 
     if not reading:
         return
     if targets is None:
         targets = get_control_settings()
+    required_count = max(1, int(consecutive_required))
     for metric, slider_key, warning_limit in ADJUSTING_WARNING_LIMITS:
         if not SETPOINT_ADJUSTING.get(metric):
+            SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
             continue
         val = reading.get(metric)
         target = targets.get(slider_key)
@@ -115,13 +136,25 @@ def update_adjusting_state_for_reading(reading, targets=None):
         try:
             num_val = float(val)
             num_target = float(target)
-            if abs(num_val - num_target) < warning_limit or (
+            if (
                 metric == "heating_tank_temperature"
                 and IS_SYSTEM_START.get(metric)
                 and num_val > num_target
             ):
                 SETPOINT_ADJUSTING[metric] = False
                 IS_SYSTEM_START[metric] = False
+                SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
+                continue
+            if abs(num_val - num_target) < warning_limit:
+                SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = (
+                    SETPOINT_ADJUSTING_OPTIMAL_STREAK.get(metric, 0) + 1
+                )
+                if SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] >= required_count:
+                    SETPOINT_ADJUSTING[metric] = False
+                    IS_SYSTEM_START[metric] = False
+                    SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
+            else:
+                SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
         except (TypeError, ValueError):
             pass
 
@@ -330,6 +363,7 @@ def set_sliders():
         if prev_temp is None or float(prev_temp) != updates["temperature_setpoint"]:
             SETPOINT_UPDATED_AT["temperature"] = now_ms
             IS_SYSTEM_START["temperature"] = False
+            SETPOINT_ADJUSTING_OPTIMAL_STREAK["temperature"] = 0
             if latest_reading and latest_reading.get("temperature") is not None:
                 SETPOINT_ADJUSTING["temperature"] = (
                     abs(float(latest_reading["temperature"]) - updates["temperature_setpoint"]) >= 1.0
@@ -341,6 +375,7 @@ def set_sliders():
         if prev_ht is None or float(prev_ht) != updates["heating_tank_setpoint"]:
             SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
             IS_SYSTEM_START["heating_tank_temperature"] = False
+            SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
             if latest_reading and latest_reading.get("heating_tank_temperature") is not None:
                 SETPOINT_ADJUSTING["heating_tank_temperature"] = (
                     abs(float(latest_reading["heating_tank_temperature"]) - updates["heating_tank_setpoint"]) >= 1.0
@@ -352,6 +387,7 @@ def set_sliders():
         if prev_do is None or float(prev_do) != updates["dissolved_oxygen_setpoint"]:
             SETPOINT_UPDATED_AT["dissolved_oxygen"] = now_ms
             IS_SYSTEM_START["dissolved_oxygen"] = False
+            SETPOINT_ADJUSTING_OPTIMAL_STREAK["dissolved_oxygen"] = 0
             if latest_reading and latest_reading.get("dissolved_oxygen") is not None:
                 SETPOINT_ADJUSTING["dissolved_oxygen"] = (
                     abs(float(latest_reading["dissolved_oxygen"]) - updates["dissolved_oxygen_setpoint"]) >= 0.5
