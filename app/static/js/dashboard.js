@@ -229,28 +229,37 @@
         tracker.readings = [];
         tracker.initialValue = null;
       } else if (hasServerAdjusting) {
-        tracker.active = serverAdjustingState[metric];
-        tracker.isSystemStart = tracker.active ? isSystemStart : false;
-        tracker.hasReachedSetpoint = !tracker.active;
-        if (tracker.active) {
-          if (isNewSetpointTime || targetChanged) {
-            tracker.initialValue = currentVal;
-            tracker.readings = currentVal !== null ? [{ value: currentVal, timestamp: serverTime }] : [];
-            tracker.stalledCount = 0;
-            tracker.wrongDirectionCount = 0;
-            tracker.lastRate = 0;
-          }
-          activeAlertsMap.delete(metric);
-          dismissedAlertKeys.delete(`${metric}_WARNING`);
-          dismissedAlertKeys.delete(`${metric}_CRITICAL`);
-          dismissedAlertKeys.delete(`${metric}_Warning`);
-          dismissedAlertKeys.delete(`${metric}_Critical`);
-          if (window.HatcherySound) {
-            window.HatcherySound.updateAlarmState(activeAlertsMap);
-          }
-        } else {
+        const alreadyReachedSameSetpoint =
+          !isNewSetpointTime && !targetChanged && tracker.hasReachedSetpoint && !tracker.active;
+        if (alreadyReachedSameSetpoint && serverAdjustingState[metric]) {
+          tracker.active = false;
+          tracker.isSystemStart = false;
           tracker.readings = [];
           tracker.initialValue = null;
+        } else {
+          tracker.active = serverAdjustingState[metric];
+          tracker.isSystemStart = tracker.active ? isSystemStart : false;
+          tracker.hasReachedSetpoint = !tracker.active;
+          if (tracker.active) {
+            if (isNewSetpointTime || targetChanged) {
+              tracker.initialValue = currentVal;
+              tracker.readings = currentVal !== null ? [{ value: currentVal, timestamp: serverTime }] : [];
+              tracker.stalledCount = 0;
+              tracker.wrongDirectionCount = 0;
+              tracker.lastRate = 0;
+            }
+            activeAlertsMap.delete(metric);
+            dismissedAlertKeys.delete(`${metric}_WARNING`);
+            dismissedAlertKeys.delete(`${metric}_CRITICAL`);
+            dismissedAlertKeys.delete(`${metric}_Warning`);
+            dismissedAlertKeys.delete(`${metric}_Critical`);
+            if (window.HatcherySound) {
+              window.HatcherySound.updateAlarmState(activeAlertsMap);
+            }
+          } else {
+            tracker.readings = [];
+            tracker.initialValue = null;
+          }
         }
       } else if (isNewSetpointTime || targetChanged) {
         tracker.active = true;
@@ -1822,7 +1831,23 @@
   }
 
   function bindControls() {
+    const storedMetricBySlider = {
+      temperature_setpoint: "temperature",
+      heating_tank_setpoint: "heating_tank_temperature",
+      dissolved_oxygen_setpoint: "dissolved_oxygen",
+    };
     document.querySelectorAll("[data-control-slider]").forEach((slider) => {
+      const storedMetric = storedMetricBySlider[slider.dataset.controlSlider];
+      if (storedMetric) {
+        const storedThreshold = thresholds.find((t) => t.metric === storedMetric);
+        if (
+          storedThreshold &&
+          storedThreshold.min_value !== undefined &&
+          !Number.isNaN(Number(storedThreshold.min_value))
+        ) {
+          slider.value = String(Number(storedThreshold.min_value));
+        }
+      }
       updateControlState(slider, false);
       updateSliderOutput(slider);
       slider.addEventListener("input", () => {

@@ -2509,6 +2509,12 @@ def begin_initial_startup(app=None):
         _startup_main_temp_ready = False
         _startup_do_ready = False
 
+        try:
+            import app.api.routes as api_routes
+            api_routes.reset_adjusting_state_for_startup()
+        except Exception:
+            pass
+
         print(
             "[STARTUP] Initial startup begun (no automatic startup tank refill) - "
             "heating & cooling valves closed (0%), pumps OFF, "

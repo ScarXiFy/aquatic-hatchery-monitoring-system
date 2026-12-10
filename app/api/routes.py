@@ -43,20 +43,48 @@ SETPOINT_ADJUSTING = {
 }
 
 
+ADJUSTING_WARNING_LIMITS = (
+    ("temperature", "temperature_setpoint", 1.0),
+    ("heating_tank_temperature", "heating_tank_setpoint", 1.0),
+    ("dissolved_oxygen", "dissolved_oxygen_setpoint", 0.5),
+)
+
+
+def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
+    """
+    Re-initialize SETPOINT_ADJUSTING flags when initial startup begins (after
+    exiting startup maintenance). Any parameter whose current reading is already
+    within its optimal band (< 1.0°C for temperature/heating tank, < 0.5 mg/L
+    for dissolved oxygen) starts as not adjusting so server and gauges stay in sync.
+    """
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    for metric, slider_key, warning_limit in ADJUSTING_WARNING_LIMITS:
+        SETPOINT_UPDATED_AT[metric] = now_ms
+        val = reading.get(metric) if reading else None
+        target = targets.get(slider_key) if targets else None
+        is_optimal = False
+        if val is not None and target is not None:
+            try:
+                is_optimal = abs(float(val) - float(target)) < warning_limit
+            except (TypeError, ValueError):
+                is_optimal = False
+        SETPOINT_ADJUSTING[metric] = not is_optimal
+        IS_SYSTEM_START[metric] = not is_optimal
+
+
 def update_adjusting_state_for_reading(reading, targets=None):
     """
     Updates server-side SETPOINT_ADJUSTING flags once a sensor reading reaches
     within the accepted optimal band of its setpoint (< 1.0°C for temperature
-    and heating tank temperature, < 0.5 mg/L for dissolved oxygen).
-    While the initial startup adjustment phase is running, keeps adjusting
-    flags aligned with startup completion so alarms stay suppressed until all
-    parameters (including the heating tank temperature) are fully adjusted.
-    """
-    if piUtils.is_startup_maintenance_pending():
-        for metric in ("heating_tank_temperature", "temperature", "dissolved_oxygen"):
-            SETPOINT_ADJUSTING[metric] = True
-        return
+    and heating tank temperature, < 0.5 mg/L for dissolved oxygen), or once
+    initial startup marks the parameter ready.
 
+    Never flips SETPOINT_ADJUSTING[metric] back from False to True on sensor ticks
+    so a parameter that already reached its optimal range and later drifted into
+    Warning/Critical stays Warning/Critical across page navigations (e.g. Home ->
+    View Graphs -> Home).
+    """
     if piUtils.is_startup_adjusting():
         startup_ready = {
             "heating_tank_temperature": bool(piUtils._startup_heating_tank_ready),
@@ -67,19 +95,12 @@ def update_adjusting_state_for_reading(reading, targets=None):
             if ready:
                 SETPOINT_ADJUSTING[metric] = False
                 IS_SYSTEM_START[metric] = False
-            else:
-                SETPOINT_ADJUSTING[metric] = True
-        return
 
     if not reading:
         return
     if targets is None:
         targets = get_control_settings()
-    for metric, slider_key, warning_limit in (
-        ("temperature", "temperature_setpoint", 1.0),
-        ("heating_tank_temperature", "heating_tank_setpoint", 1.0),
-        ("dissolved_oxygen", "dissolved_oxygen_setpoint", 0.5),
-    ):
+    for metric, slider_key, warning_limit in ADJUSTING_WARNING_LIMITS:
         if not SETPOINT_ADJUSTING.get(metric):
             continue
         val = reading.get(metric)
@@ -547,18 +568,22 @@ def set_maintenance_mode():
     was_startup_maintenance = piUtils.is_startup_maintenance_pending()
     state = piUtils.enter_maintenance_mode() if enable else piUtils.exit_maintenance_mode()
     _emit_maintenance_update(state)
+    now_ms = int(time.time() * 1000)
+    sliders = None
+    if not enable and was_startup_maintenance:
+        sliders = get_control_settings()
+        reset_adjusting_state_for_startup(
+            reading=get_latest_reading(),
+            targets=sliders,
+            now_ms=now_ms,
+        )
     try:
         from app import socketio
         if socketio:
             socketio.emit("thermal_status_updated", piUtils.get_thermal_indicator_state())
             if not enable and was_startup_maintenance:
-                now_ms = int(time.time() * 1000)
-                for metric in ("temperature", "heating_tank_temperature", "dissolved_oxygen"):
-                    SETPOINT_UPDATED_AT[metric] = now_ms
-                    IS_SYSTEM_START[metric] = True
-                    SETPOINT_ADJUSTING[metric] = True
                 socketio.emit("controls_updated", {
-                    "sliders": get_control_settings(),
+                    "sliders": sliders if sliders is not None else get_control_settings(),
                     "valves": CONTROL_STATE.get("valves", {}),
                     "setpoint_times": SETPOINT_UPDATED_AT,
                     "is_system_start": IS_SYSTEM_START,
