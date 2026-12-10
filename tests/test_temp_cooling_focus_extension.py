@@ -92,12 +92,15 @@ class TestCoolingFocusExtension(unittest.TestCase):
         self.assertEqual(piUtils._active_temp_control_mode, "stable")
         self.assertEqual(piUtils.get_temperature_regulation_focus(), "cooling")
 
-    def test_cooling_focused_less_than_setpoint_also_stabilizes_and_retriggers_only_at_plus_half_degree(self):
+    def test_cooling_focused_less_than_setpoint_stabilizes_and_retriggers_when_greater_than_setpoint(self):
         """
         When cooling-focused:
         - Dropping straight below setpoint (e.g. 25.8C, still > 25.5C) stabilizes to 90% closed (10% open).
-        - Subsequent drift into (26.0, 26.5) stays at 90% closed (does NOT re-open cooling early).
-        - Reaching >= 26.5C for 3 consecutive readings re-triggers cooling, which again extends down to <= 26.0C.
+        - Staying at or below setpoint (e.g. 26.0C) remains at 90% closed.
+        - A transient drift > setpoint (< 3 readings) that drops back to <= setpoint resets the counter
+          and stays at 90% closed.
+        - 3 consecutive readings > setpoint (e.g. 26.1C, 26.2C, 26.1C, even below +0.5C threshold)
+          re-enable cooling, which again stays active until <= 26.0C.
         """
         for _ in range(3):
             piUtils.applyTemperatureControl(27.0, 26.0, tolerance=0.5, secondary_temp=26.5)
@@ -110,29 +113,45 @@ class TestCoolingFocusExtension(unittest.TestCase):
         self.assertEqual(piUtils.heatingValvePosition, 90)
         self.assertFalse(piUtils.coolingSystemActive)
 
-        # Drifting up within (26.0, 26.5) stays at 90% closed (10% open)
-        for temp in (26.1, 26.3, 26.49):
-            piUtils.applyTemperatureControl(temp, 26.0, tolerance=0.5, secondary_temp=26.0)
+        # Exactly at setpoint (26.0C) stays stable at 90% closed (must be strictly > setpoint)
+        for _ in range(4):
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
             self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(piUtils.heatingValvePosition, 90)
             self.assertFalse(piUtils.coolingSystemActive)
+            self.assertEqual(piUtils._temp_consecutive_high, 0)
 
-        # 3 consecutive readings >= 26.5C re-trigger cooling
-        for _ in range(2):
-            piUtils.applyTemperatureControl(26.5, 26.0, tolerance=0.5, secondary_temp=26.2)
+        # 2 readings > setpoint then drop back to 26.0C -> resets counter, stays at 90% closed
+        piUtils.applyTemperatureControl(26.1, 26.0, tolerance=0.5, secondary_temp=26.0)
+        self.assertEqual(piUtils.coolingValvePosition, 90)
+        self.assertEqual(piUtils._temp_consecutive_high, 1)
+        piUtils.applyTemperatureControl(26.2, 26.0, tolerance=0.5, secondary_temp=26.0)
+        self.assertEqual(piUtils.coolingValvePosition, 90)
+        self.assertEqual(piUtils._temp_consecutive_high, 2)
+        piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
+        self.assertEqual(piUtils.coolingValvePosition, 90)
+        self.assertFalse(piUtils.coolingSystemActive)
+        self.assertEqual(piUtils._temp_consecutive_high, 0)
+
+        # 3 consecutive readings > setpoint (still below +0.5C threshold of 26.5C) re-enable cooling
+        for temp in (26.1, 26.2):
+            piUtils.applyTemperatureControl(temp, 26.0, tolerance=0.5, secondary_temp=26.0)
             self.assertEqual(piUtils.coolingValvePosition, 90)
-        piUtils.applyTemperatureControl(26.5, 26.0, tolerance=0.5, secondary_temp=26.2)
+            self.assertFalse(piUtils.coolingSystemActive)
+        piUtils.applyTemperatureControl(26.1, 26.0, tolerance=0.5, secondary_temp=26.0)
         self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertEqual(piUtils.heatingValvePosition, 0)
+        self.assertTrue(piUtils.coolingSystemActive)
 
-        # Re-triggered cooling again extends through 26.3C until <= 26.0C
-        piUtils.applyTemperatureControl(26.3, 26.0, tolerance=0.5, secondary_temp=26.1)
+        # Re-triggered cooling stays active while > setpoint and stabilizes at <= 26.0C
+        piUtils.applyTemperatureControl(26.05, 26.0, tolerance=0.5, secondary_temp=26.0)
         self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertEqual(piUtils.heatingValvePosition, 0)
 
         piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
         self.assertEqual(piUtils.coolingValvePosition, 90)
         self.assertEqual(piUtils.heatingValvePosition, 90)
+        self.assertFalse(piUtils.coolingSystemActive)
 
     def test_heating_focused_deactivates_at_minus_half_degree_and_uses_standard_cooling_logic(self):
         """
@@ -351,6 +370,15 @@ class TestCoolingFocusExtension(unittest.TestCase):
         piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
         self.assertEqual(piUtils.coolingValvePosition, 90)
         self.assertEqual(piUtils.heatingValvePosition, 90)
+
+    def test_trends_section_uses_main_tank_temperature_label(self):
+        """Trends section should label the temperature row 'Main Tank Temperature'."""
+        root = Path(__file__).resolve().parent.parent
+        charts_js = (root / "app" / "static" / "js" / "charts.js").read_text(encoding="utf-8")
+        dashboard_js = (root / "app" / "static" / "js" / "dashboard.js").read_text(encoding="utf-8")
+
+        self.assertIn('shortLabel: "Main Tank Temperature"', charts_js)
+        self.assertIn("Main Tank Temperature", dashboard_js)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
   const metrics = {
     temperature: {
       label: "Temperature",
-      shortLabel: "Temperature",
+      shortLabel: "Main Tank Temperature",
       unit: "°C",
       color: "#06b6d4",
       min: 15,

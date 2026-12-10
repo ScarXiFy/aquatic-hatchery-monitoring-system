@@ -2152,7 +2152,9 @@ def applyTemperatureControl(
         runs cooling pump for PUMP_REFILL_DURATION to refill, turns pump off, and reopens cooling valve (100%).
         When cooling-focused (`_temp_regulation_focus == "cooling"`), active cooling stays extended
         until main tank temperature reaches or drops below the actual setpoint (`temp <= setpoint`)
-        instead of stopping at `< setpoint + tolerance`.
+        instead of stopping at `< setpoint + tolerance`, and once stabilized, cooling re-enables
+        whenever `temp > setpoint` (for 3 consecutive readings) instead of waiting for
+        `temp >= setpoint + tolerance`.
     - temp <= setpoint - tolerance:
         Waits until 3 consecutive readings show that temperature has reached or dropped below threshold
         before triggering heating.
@@ -2227,14 +2229,20 @@ def applyTemperatureControl(
     _sync_valve_position_from_legacy_flag("heating")
     _sync_valve_position_from_legacy_flag("cooling")
 
+    cooling_focused = (_temp_regulation_focus == "cooling")
+    cooling_threshold_met = (
+        temp_rounded > setpoint_rounded
+        if cooling_focused
+        else temp_rounded >= high
+    )
     cooling_extended = (
-        _temp_regulation_focus == "cooling"
+        cooling_focused
         and _active_temp_control_mode == "cooling"
         and temp_rounded > setpoint_rounded
     )
 
-    if temp_rounded >= high or cooling_extended:
-        if temp_rounded >= high:
+    if cooling_threshold_met or cooling_extended:
+        if cooling_threshold_met:
             _temp_consecutive_high += 1
         _temp_consecutive_low = 0
 
@@ -2295,8 +2303,8 @@ def applyTemperatureControl(
                 else:
                     _mix_consecutive_cool_disable = 0
                     coolingSystem(True)
-                    if cooling_extended and temp_rounded < high:
-                        print(f"[CONTROL] Tank temp COOLING TO SETPOINT ({temperature}C > {setpoint}C, cooling-focused) - keeping cooling active (cooling valve 100%, heating valve 0%, mixing tank {secondary_temp}C > {mix_cool_limit}C)")
+                    if cooling_focused and temp_rounded < high:
+                        print(f"[CONTROL] Tank temp COOLING TO SETPOINT ({temperature}C > {setpoint}C, cooling-focused) [reading {_temp_consecutive_high}/{consecutive_required}] - cooling active (cooling valve 100%, heating valve 0%, mixing tank {secondary_temp}C > {mix_cool_limit}C)")
                     else:
                         print(f"[CONTROL] Tank temp HIGH ({temperature}C >= {high}C) [reading {_temp_consecutive_high}/{consecutive_required}] - cooling active (cooling valve 100%, heating valve 0%, mixing tank {secondary_temp}C > {mix_cool_limit}C)")
             else:
@@ -2316,7 +2324,10 @@ def applyTemperatureControl(
                     coolingSystem(False)
                     print(f"[CONTROL] Cooling paused by mixing tank under-temp ({secondary_temp}C <= {mix_cool_limit}C) - cooling valve remains OPEN, mixing fan remains ON")
         else:
-            print(f"[CONTROL] Tank temp HIGH ({temperature}C >= {high}C) [reading {_temp_consecutive_high}/{consecutive_required}] - waiting for {consecutive_required} consecutive readings before triggering cooling")
+            if cooling_focused and temp_rounded < high:
+                print(f"[CONTROL] Tank temp ABOVE SETPOINT ({temperature}C > {setpoint}C, cooling-focused) [reading {_temp_consecutive_high}/{consecutive_required}] - waiting for {consecutive_required} consecutive readings before triggering cooling")
+            else:
+                print(f"[CONTROL] Tank temp HIGH ({temperature}C >= {high}C) [reading {_temp_consecutive_high}/{consecutive_required}] - waiting for {consecutive_required} consecutive readings before triggering cooling")
             mainValve(True)
 
     elif temp_rounded <= low:
@@ -2630,9 +2641,12 @@ def run_automated_control_cycle(
 
         # Check main tank temperature stabilization
         if not _is_invalid_temp_reading(temperature) and temp_setpoint is not None:
-            high = round(float(temp_setpoint) + TEMP_TOLERANCE, 4)
-            low = round(float(temp_setpoint) - TEMP_TOLERANCE, 4)
-            if low < round(float(temperature), 4) < high and _active_temp_control_mode != "cooling":
+            temp_val = round(float(temperature), 4)
+            sp_val = round(float(temp_setpoint), 4)
+            high = round(sp_val + TEMP_TOLERANCE, 4)
+            low = round(sp_val - TEMP_TOLERANCE, 4)
+            upper_ok = (temp_val <= sp_val) if _temp_regulation_focus == "cooling" else (temp_val < high)
+            if low < temp_val and upper_ok and _active_temp_control_mode != "cooling":
                 _startup_main_temp_ready = True
 
         # Check dissolved oxygen stabilization

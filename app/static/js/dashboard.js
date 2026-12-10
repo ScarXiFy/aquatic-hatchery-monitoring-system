@@ -1378,9 +1378,15 @@
       return;
     }
 
+    const trendLabel =
+      config.trendLabel ||
+      (metric === "temperature" && config.shortLabel === "Temperature"
+        ? "Main Tank Temperature"
+        : config.shortLabel);
+
     if (stats.average === null || stats.min === null || stats.max === null) {
       row.className = "trend-row is-empty";
-      row.textContent = `${config.shortLabel}: waiting for logged readings`;
+      row.textContent = `${trendLabel}: waiting for logged readings`;
       return;
     }
 
@@ -1390,7 +1396,7 @@
     row.style.setProperty("--trend-position", `${Math.max(0, Math.min(100, position))}%`);
     row.innerHTML = `
       <div class="trend-head">
-        <span class="trend-label">${config.shortLabel}</span>
+        <span class="trend-label">${trendLabel}</span>
         <span class="trend-value">${formatValue(metric, stats.average)}</span>
       </div>
       <div class="trend-track">
