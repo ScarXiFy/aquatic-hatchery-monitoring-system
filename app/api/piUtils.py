@@ -1471,13 +1471,15 @@ if isRpiPresent:
 
 # -----------------------Control logic-----------------------
 # Default tolerances:
-#   Main Tank Temp   : +-0.5 °C
-#   Room Temp        : +-0.2 °C
-#   Dissolved Oxygen : +-0.3 mg/L
+#   Main Tank Temp (heating-tank +6C tier & cooling-stop): +-0.5 °C
+#   Valve Enable Threshold (heating/cooling valve enable): +-0.2 °C
+#   Room Temp vs Main Setpoint                           : +-0.2 °C
+#   Dissolved Oxygen                                     : +-0.3 mg/L
 
-TEMP_TOLERANCE = 0.5       # degC either side of setpoint for main tank temperature
-ROOM_TEMP_TOLERANCE = 0.2  # degC either side of setpoint for all room temp vs main tank setpoint comparisons
-DO_TOLERANCE   = 0.3       # mg/L either side of setpoint
+TEMP_TOLERANCE = 0.5          # degC reference band for heating-tank +6C tier & cooling-mode -0.5C stop threshold
+VALVE_ENABLE_TOLERANCE = 0.2  # degC either side of setpoint to enable heating/cooling valves
+ROOM_TEMP_TOLERANCE = 0.2     # degC either side of setpoint for all room temp vs main tank setpoint comparisons
+DO_TOLERANCE   = 0.3          # mg/L either side of setpoint
 DO_TRIG_INTERVAL = 30.0
 _last_do_trig_time = 0.0
 
@@ -1864,11 +1866,12 @@ def applyHeatingTankControl(
 def applyTemperatureControl(
     temperature: float,
     setpoint: float,
-    tolerance: float = TEMP_TOLERANCE,
+    tolerance: float = VALVE_ENABLE_TOLERANCE,
     secondary_temp: float = None,
     consecutive_required: int = TEMP_CONSECUTIVE_REQUIRED,
     room_temp: float = None,
     room_tolerance: float = ROOM_TEMP_TOLERANCE,
+    cooling_stop_offset: float = TEMP_TOLERANCE,
 ):
     """
     Maintains main tank water temperature with continuous full-open circulation (no 90% closed state):
@@ -1878,15 +1881,15 @@ def applyTemperatureControl(
       - Compares room_temp vs main tank setpoint with +-0.2C trigger point for 3 consecutive readings:
         * room_temp <= setpoint - 0.2 for 3 readings -> Heating System mode.
         * room_temp >= setpoint + 0.2 for 3 readings -> Cooling System mode.
-        * If room_temp is unavailable or within +-0.2C of setpoint -> falls back to main tank temp vs setpoint (+-0.5C for 3 readings).
+        * If room_temp is unavailable or within +-0.2C of setpoint -> falls back to main tank temp vs setpoint (+-0.2C for 3 readings).
     - Valve operation (binary 0% closed or 100% open only; whichever valve is open runs 50s open / 75s refill cycles):
       - When Heating System mode is active:
-        * If main tank temperature is not yet met (on mode entry `< setpoint`, or during standby `<= setpoint - 0.5` for 3 readings):
+        * If main tank temperature is not yet met (on mode entry `< setpoint`, or during standby `<= setpoint - 0.2` for 3 readings):
           Heating valve OPENS (100%), cooling valve CLOSES (0%).
         * Once setpoint is reached (`temperature >= setpoint`):
           Switches to COOLING valve OPEN (100%) continuously, heating valve CLOSED (0%).
       - When Cooling System mode is active:
-        * If main tank temperature is not yet met (on mode entry `> setpoint - 0.5`, or during standby `>= setpoint + 0.5` for 3 readings):
+        * If main tank temperature is not yet met (on mode entry `> setpoint - 0.5`, or during standby `>= setpoint + 0.2` for 3 readings):
           Cooling valve OPENS (100%), heating valve CLOSES (0%).
         * Once -0.5 from setpoint is reached (`temperature <= setpoint - 0.5`):
           Switches to HEATING valve OPEN (100%) continuously, cooling valve CLOSED (0%).
@@ -1940,8 +1943,9 @@ def applyTemperatureControl(
         _room_consecutive_warm = 0
     _last_main_temp_setpoint = setpoint_rounded
 
-    high = round(setpoint_rounded + tolerance, 4)
-    low = round(setpoint_rounded - tolerance, 4)
+    high = round(setpoint_rounded + float(tolerance), 4)
+    low = round(setpoint_rounded - float(tolerance), 4)
+    cooling_stop_low = round(setpoint_rounded - float(cooling_stop_offset), 4)
     room_high = round(setpoint_rounded + float(room_tolerance), 4)
     room_low = round(setpoint_rounded - float(room_tolerance), 4)
 
@@ -2095,28 +2099,28 @@ def applyTemperatureControl(
         if _active_temp_control_mode is None:
             # First entry into cooling mode: if main tank hasn't reached -0.5 from setpoint, open cooling valve;
             # if already at/below -0.5 from setpoint, open heating valve continuously.
-            if temp_rounded > low:
+            if temp_rounded > cooling_stop_low:
                 _active_temp_control_mode = "cooling"
                 _set_active_open_valve("cooling")
                 print(
-                    f"[CONTROL] Cooling mode active & main tank above -0.5C threshold ({temperature}C > {low}C) "
+                    f"[CONTROL] Cooling mode active & main tank above -0.5C threshold ({temperature}C > {cooling_stop_low}C) "
                     "- cooling valve OPEN (100%), heating valve CLOSED (0%)"
                 )
             else:
                 _active_temp_control_mode = "cooling_standby"
                 _set_active_open_valve("heating")
                 print(
-                    f"[CONTROL] Cooling mode active & -0.5C threshold reached ({temperature}C <= {low}C) "
+                    f"[CONTROL] Cooling mode active & -0.5C threshold reached ({temperature}C <= {cooling_stop_low}C) "
                     "- switching to heating valve OPEN (100%) continuously, cooling valve CLOSED (0%)"
                 )
         elif _active_temp_control_mode == "cooling":
-            if temp_rounded <= low:
+            if temp_rounded <= cooling_stop_low:
                 # -0.5 from setpoint reached -> switch continuously to heating valve (100%), close cooling valve (0%)
                 _temp_consecutive_high = 0
                 _active_temp_control_mode = "cooling_standby"
                 _set_active_open_valve("heating")
                 print(
-                    f"[CONTROL] Cooling mode -0.5C threshold reached ({temperature}C <= {low}C) "
+                    f"[CONTROL] Cooling mode -0.5C threshold reached ({temperature}C <= {cooling_stop_low}C) "
                     "- switching to heating valve OPEN (100%) continuously, cooling valve CLOSED (0%)"
                 )
             else:
@@ -2412,15 +2416,16 @@ def run_automated_control_cycle(
         if not _is_invalid_temp_reading(temperature) and temp_setpoint is not None:
             temp_val = round(float(temperature), 4)
             sp_val = round(float(temp_setpoint), 4)
-            high = round(sp_val + TEMP_TOLERANCE, 4)
-            low = round(sp_val - TEMP_TOLERANCE, 4)
+            valve_high = round(sp_val + VALVE_ENABLE_TOLERANCE, 4)
+            valve_low = round(sp_val - VALVE_ENABLE_TOLERANCE, 4)
+            cooling_stop_low = round(sp_val - TEMP_TOLERANCE, 4)
             if _active_thermal_system == "heating":
                 if temp_val >= sp_val:
                     _startup_main_temp_ready = True
             elif _active_thermal_system == "cooling":
-                if temp_val <= low:
+                if temp_val <= cooling_stop_low:
                     _startup_main_temp_ready = True
-            elif low < temp_val < high:
+            elif valve_low < temp_val < valve_high:
                 _startup_main_temp_ready = True
 
         # Check dissolved oxygen stabilization

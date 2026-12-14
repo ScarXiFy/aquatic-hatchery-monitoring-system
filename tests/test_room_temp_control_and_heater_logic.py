@@ -189,19 +189,19 @@ class TestRoomTempControlAndHeaterLogic(unittest.TestCase):
         self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertEqual(piUtils._active_temp_control_mode, "heating_standby")
 
-        # Stays on cooling valve while main tank cools above 27.5C
-        for t in (27.9, 27.7, 27.6):
+        # Stays on cooling valve while main tank cools above setpoint - 0.2 (27.8C)
+        for t in (27.95, 27.9, 27.85):
             piUtils.applyTemperatureControl(temperature=t, setpoint=28.0, room_temp=23.0)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
 
-        # Reaches <= setpoint - 0.5 (27.5C): requires 3 consecutive readings before switching back to heating valve
+        # Reaches <= setpoint - 0.2 (27.8C): requires 3 consecutive readings before switching back to heating valve
         for _ in range(2):
-            piUtils.applyTemperatureControl(temperature=27.5, setpoint=28.0, room_temp=23.0)
+            piUtils.applyTemperatureControl(temperature=27.8, setpoint=28.0, room_temp=23.0)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
 
-        piUtils.applyTemperatureControl(temperature=27.5, setpoint=28.0, room_temp=23.0)
+        piUtils.applyTemperatureControl(temperature=27.8, setpoint=28.0, room_temp=23.0)
         self.assertEqual(piUtils.heatingValvePosition, 100)
         self.assertEqual(piUtils.coolingValvePosition, 0)
         self.assertEqual(piUtils._active_temp_control_mode, "heating")
@@ -238,22 +238,48 @@ class TestRoomTempControlAndHeaterLogic(unittest.TestCase):
         self.assertEqual(piUtils._active_temp_control_mode, "cooling_standby")
         self.assertFalse(piUtils.heaterActive)
 
-        # Stays on heating valve while warming back up below 25.5C
-        for t in (24.8, 25.0, 25.4):
+        # Stays on heating valve while warming back up below setpoint + 0.2 (25.2C)
+        for t in (24.8, 25.0, 25.15):
             piUtils.applyTemperatureControl(temperature=t, setpoint=25.0, room_temp=30.0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertEqual(piUtils.heatingValvePosition, 100)
 
-        # Reaches >= setpoint + 0.5 (25.5C) for 3 consecutive readings -> switches back to cooling valve
+        # Reaches >= setpoint + 0.2 (25.2C) for 3 consecutive readings -> switches back to cooling valve
         for _ in range(2):
-            piUtils.applyTemperatureControl(temperature=25.5, setpoint=25.0, room_temp=30.0)
+            piUtils.applyTemperatureControl(temperature=25.2, setpoint=25.0, room_temp=30.0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertEqual(piUtils.heatingValvePosition, 100)
 
-        piUtils.applyTemperatureControl(temperature=25.5, setpoint=25.0, room_temp=30.0)
+        piUtils.applyTemperatureControl(temperature=25.2, setpoint=25.0, room_temp=30.0)
         self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertEqual(piUtils.heatingValvePosition, 0)
         self.assertEqual(piUtils._active_temp_control_mode, "cooling")
+
+    def test_neutral_room_fallback_enables_valves_at_plus_minus_0_2c(self):
+        piUtils.startupPhase = piUtils.STARTUP_PHASE_RUNNING
+
+        # Within +-0.2C (25.85C / 26.15C vs 26.0C) with neutral room (26.0C) -> no thermal system triggered
+        for t in (25.85, 26.15):
+            piUtils.applyTemperatureControl(temperature=t, setpoint=26.0, room_temp=26.0)
+            self.assertIsNone(piUtils._active_thermal_system)
+
+        # 3 consecutive readings at <= setpoint - 0.2 (25.8C) -> enables heating valve (100%)
+        for _ in range(2):
+            piUtils.applyTemperatureControl(temperature=25.8, setpoint=26.0, room_temp=26.0)
+            self.assertIsNone(piUtils._active_thermal_system)
+        piUtils.applyTemperatureControl(temperature=25.8, setpoint=26.0, room_temp=26.0)
+        self.assertEqual(piUtils._active_thermal_system, "heating")
+        self.assertEqual(piUtils.heatingValvePosition, 100)
+        self.assertEqual(piUtils.coolingValvePosition, 0)
+
+        # 3 consecutive readings at >= setpoint + 0.2 (26.2C) with neutral room -> switches to cooling valve (100%)
+        for _ in range(2):
+            piUtils.applyTemperatureControl(temperature=26.2, setpoint=26.0, room_temp=26.0)
+            self.assertEqual(piUtils._active_thermal_system, "heating")
+        piUtils.applyTemperatureControl(temperature=26.2, setpoint=26.0, room_temp=26.0)
+        self.assertEqual(piUtils._active_thermal_system, "cooling")
+        self.assertEqual(piUtils.coolingValvePosition, 100)
+        self.assertEqual(piUtils.heatingValvePosition, 0)
 
     # -------------------------------------------------------------------------
     # 6. IMMERSION HEATER RULES (+6C, 38C HARD CUTOFF, VALVE CLOSED INTERLOCK)
