@@ -45,8 +45,6 @@ def generate_sensor_reading():
     except (TypeError, ValueError):
         target_temp = 26.0
 
-    target_heating_tank_temp = get_heating_tank_target_temp(target_temp)
-
     try:
         target_do = float(targets.get("dissolved_oxygen_setpoint", 7.2))
     except (TypeError, ValueError):
@@ -106,6 +104,11 @@ def generate_sensor_reading():
         raw_room_temp = round(26.0 + random.uniform(-0.08, 0.08), 2)
 
     # 2b. Heating Tank Temperature (Digital DS18B20, raw value in °C)
+    target_heating_tank_temp = get_heating_tank_target_temp(
+        target_temp,
+        main_temp=raw_temp,
+        room_temp=raw_room_temp,
+    )
     heating_sensor_temp = read_heating_tank_temp_sensor()
     if heating_sensor_temp is not None:
         if not _is_valid_number(heating_sensor_temp) or abs(float(heating_sensor_temp) - 85.0) < 0.01:

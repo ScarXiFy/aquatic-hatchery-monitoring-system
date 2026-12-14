@@ -249,13 +249,26 @@ class TestHeatingTankAndPumps(unittest.TestCase):
         self.assertFalse(piUtils.heatingPumpActive)
 
     def test_heater_only_enables_when_heating_valve_closed_and_heating_system_active(self):
-        """Heater cannot enable when heating valve is open or when cooling system is active."""
-        # Cooling system active -> heater stays OFF even if heating tank is cold and valve closed
+        """Heater obeys valve-closed interlock and tiered targets even in cooling mode."""
+        # Cooling system active with main >= setpoint - 0.5C & warm room -> maintains >= setpoint (26.0C)
         piUtils._active_thermal_system = "cooling"
         piUtils.heatingValvePosition = 0
         piUtils.heatingValveOpen = False
         for _ in range(4):
-            piUtils.applyHeatingTankControl(heating_tank_temp=24.0, main_temp_setpoint=26.0)
+            piUtils.applyHeatingTankControl(
+                heating_tank_temp=26.5, main_temp_setpoint=26.0, main_temp=28.0, room_temp=30.0
+            )
+        self.assertFalse(piUtils.heaterActive)
+
+        # If heating tank drops below setpoint while heating valve is closed -> heater enables after 3 readings
+        for _ in range(3):
+            piUtils.applyHeatingTankControl(
+                heating_tank_temp=24.0, main_temp_setpoint=26.0, main_temp=28.0, room_temp=30.0
+            )
+        self.assertTrue(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(
+            heating_tank_temp=26.0, main_temp_setpoint=26.0, main_temp=28.0, room_temp=30.0
+        )
         self.assertFalse(piUtils.heaterActive)
 
         # Heating system active, but heating valve is OPEN -> heater stays OFF

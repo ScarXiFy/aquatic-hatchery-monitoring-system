@@ -381,22 +381,22 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
     def test_initial_startup_cooling_skips_heating_tank_adjust_immediately(self):
         """
-        If initial settings require cooling (hot room/main tank), the heating tank adjusting
-        period is NOT needed: startup skips straight to MAIN_ADJUST and opens cooling valve
-        without turning on the immersion heater.
+        If initial settings require cooling (main >= setpoint - 0.5, room >= setpoint + 0.2)
+        and heating tank is already >= setpoint, startup skips straight to MAIN_ADJUST and
+        opens cooling valve without turning on the immersion heater.
         """
         try:
             piUtils.begin_initial_startup(self.app)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
             self.assertTrue(piUtils.peltiersActive)
 
-            # Main tank & room are hot (31C / 30C vs 26C setpoint), heating tank is cold (24C)
+            # Main tank & room are hot (31C / 30C vs 26C setpoint), heating tank is already >= setpoint (26.5C)
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
                     temperature=31.0,
                     temp_setpoint=26.0,
                     room_temp=30.0,
-                    heating_tank_temp=24.0,
+                    heating_tank_temp=26.5,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )

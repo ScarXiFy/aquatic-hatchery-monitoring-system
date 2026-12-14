@@ -304,12 +304,174 @@ class TestRoomTempControlAndHeaterLogic(unittest.TestCase):
         piUtils._set_heater_relay(True)
         self.assertFalse(piUtils.heaterActive)
 
-        # In COOLING mode, heater CANNOT turn on even when heating valve is CLOSED and tank is cold
+        # In COOLING mode with main tank < setpoint - 0.5C (even when room is hot),
+        # heater MUST still maintain +6C (32.0C) while heating valve is closed
         piUtils.setHeatingValvePosition(0)
         piUtils._active_thermal_system = "cooling"
-        for _ in range(5):
-            piUtils.applyHeatingTankControl(heating_tank_temp=22.0, main_temp_setpoint=26.0)
+        for _ in range(2):
+            piUtils.applyHeatingTankControl(
+                heating_tank_temp=31.5, main_temp_setpoint=26.0, main_temp=24.0, room_temp=30.0
+            )
             self.assertFalse(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(
+            heating_tank_temp=31.5, main_temp_setpoint=26.0, main_temp=24.0, room_temp=30.0
+        )
+        self.assertTrue(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(
+            heating_tank_temp=32.0, main_temp_setpoint=26.0, main_temp=24.0, room_temp=30.0
+        )
+        self.assertFalse(piUtils.heaterActive)
+
+        # Explicitly disabling heater via heating_enabled=False still blocks it
+        for _ in range(4):
+            piUtils.applyHeatingTankControl(
+                heating_tank_temp=22.0, main_temp_setpoint=26.0, heating_enabled=False
+            )
+            self.assertFalse(piUtils.heaterActive)
+
+    def test_tiered_heating_tank_targets_and_room_0_2c_threshold(self):
+        # 1. Target calculation across all 3 tiers and 38C hard cap
+        # Tier 1: main_temp < setpoint - 0.5C -> +6C regardless of room temp
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=25.4, room_temp=31.0), 32.0)
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=25.4, room_temp=20.0), 32.0)
+        self.assertEqual(piUtils.get_heating_tank_target_temp(34.0, main_temp=30.0, room_temp=36.0), 38.0)
+
+        # Tier 2: main_temp >= setpoint - 0.5C AND room_temp <= setpoint - 0.2C -> +2C
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=25.5, room_temp=25.8), 28.0)
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=28.0, room_temp=24.0), 28.0)
+        self.assertEqual(piUtils.get_heating_tank_target_temp(37.0, main_temp=36.5, room_temp=35.0), 38.0)
+
+        # Tier 3: main_temp >= setpoint - 0.5C AND room_temp > setpoint - 0.2C -> setpoint floor
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=25.5, room_temp=25.9), 26.0)
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=26.0, room_temp=26.2), 26.0)
+        self.assertEqual(piUtils.get_heating_tank_target_temp(26.0, main_temp=29.0, room_temp=30.0), 26.0)
+
+        # 2. Room temp +-0.2C threshold in applyTemperatureControl
+        piUtils.startupPhase = piUtils.STARTUP_PHASE_RUNNING
+        # Within +-0.2C (25.9C / 26.1C vs 26.0C) with main tank at setpoint -> does NOT trigger room counters
+        for rt in (25.9, 26.1, 25.85, 26.15):
+            piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, room_temp=rt)
+            self.assertIsNone(piUtils._active_thermal_system)
+            self.assertEqual(piUtils._room_consecutive_cold, 0)
+            self.assertEqual(piUtils._room_consecutive_warm, 0)
+
+        # Exactly -0.2C (25.8C) for 3 readings -> Heating system activates
+        for _ in range(3):
+            piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, room_temp=25.8)
+        self.assertEqual(piUtils._active_thermal_system, "heating")
+
+        # Exactly +0.2C (26.2C) for 3 readings -> Cooling system activates
+        for _ in range(3):
+            piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, room_temp=26.2)
+        self.assertEqual(piUtils._active_thermal_system, "cooling")
+
+        # 3. Runtime heater behavior in Tier 2 (+2C) and Tier 3 (>= setpoint) with valve closed
+        piUtils.setHeatingValvePosition(0)
+        # Tier 2: main_temp=25.5 (>= 25.5), room_temp=25.8 (<= 25.8) -> target = 28.0C
+        for _ in range(3):
+            piUtils.applyHeatingTankControl(
+                heating_tank_temp=27.9, main_temp_setpoint=26.0, main_temp=25.5, room_temp=25.8
+            )
+        self.assertTrue(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(
+            heating_tank_temp=28.0, main_temp_setpoint=26.0, main_temp=25.5, room_temp=25.8
+        )
+        self.assertFalse(piUtils.heaterActive)
+
+        # Tier 3: main_temp=28.0 (>= 25.5), room_temp=30.0 (>= 26.2) -> target = 26.0C
+        for _ in range(3):
+            piUtils.applyHeatingTankControl(
+                heating_tank_temp=25.9, main_temp_setpoint=26.0, main_temp=28.0, room_temp=30.0
+            )
+        self.assertTrue(piUtils.heaterActive)
+        piUtils.applyHeatingTankControl(
+            heating_tank_temp=26.0, main_temp_setpoint=26.0, main_temp=28.0, room_temp=30.0
+        )
+        self.assertFalse(piUtils.heaterActive)
+
+    def test_startup_tiered_warmup_hot_room_cold_main_and_warm_main_tiers(self):
+        orig_adj = dict(routes.SETPOINT_ADJUSTING)
+        orig_start = dict(routes.IS_SYSTEM_START)
+        try:
+            # Case A: main_temp < setpoint - 0.5C even with HOT room (32C) -> warms heating tank to +6C (34C)
+            update_control_settings({"temperature_setpoint": 28.0, "dissolved_oxygen_setpoint": 7.2})
+            create_sensor_reading({
+                "temperature": 24.0,
+                "room_temperature": 32.0,
+                "heating_tank_temperature": 30.0,
+                "dissolved_oxygen": 1.16,
+                "salinity": 0.85,
+                "ph": 1.60,
+            })
+            piUtils.begin_initial_startup(self.app)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            self.assertTrue(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=24.0, temp_setpoint=28.0, room_temp=32.0,
+                    heating_tank_temp=30.0, do_level=7.2, do_setpoint=7.2,
+                )
+            self.assertTrue(piUtils.heaterActive)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=24.0, temp_setpoint=28.0, room_temp=32.0,
+                    heating_tank_temp=34.0, do_level=7.2, do_setpoint=7.2,
+                )
+            self.assertFalse(piUtils.heaterActive)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
+
+            # Case B: main_temp >= setpoint - 0.5C & cold room (<= setpoint - 0.2C) -> warms to +2C (30C)
+            create_sensor_reading({
+                "temperature": 27.6,
+                "room_temperature": 24.0,
+                "heating_tank_temperature": 29.0,
+                "dissolved_oxygen": 1.16,
+                "salinity": 0.85,
+                "ph": 1.60,
+            })
+            piUtils.begin_initial_startup(self.app)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=27.6, temp_setpoint=28.0, room_temp=24.0,
+                    heating_tank_temp=29.0, do_level=7.2, do_setpoint=7.2,
+                )
+            self.assertTrue(piUtils.heaterActive)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=27.6, temp_setpoint=28.0, room_temp=24.0,
+                    heating_tank_temp=30.0, do_level=7.2, do_setpoint=7.2,
+                )
+            self.assertFalse(piUtils.heaterActive)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
+
+            # Case C: main_temp >= setpoint - 0.5C & warm room (>= setpoint + 0.2C) & ht < setpoint -> warms to setpoint (28C)
+            create_sensor_reading({
+                "temperature": 29.0,
+                "room_temperature": 31.0,
+                "heating_tank_temperature": 26.0,
+                "dissolved_oxygen": 1.16,
+                "salinity": 0.85,
+                "ph": 1.60,
+            })
+            piUtils.begin_initial_startup(self.app)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=29.0, temp_setpoint=28.0, room_temp=31.0,
+                    heating_tank_temp=26.0, do_level=7.2, do_setpoint=7.2,
+                )
+            self.assertTrue(piUtils.heaterActive)
+            for _ in range(3):
+                piUtils.run_automated_control_cycle(
+                    temperature=29.0, temp_setpoint=28.0, room_temp=31.0,
+                    heating_tank_temp=28.0, do_level=7.2, do_setpoint=7.2,
+                )
+            self.assertFalse(piUtils.heaterActive)
+            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
+        finally:
+            routes.SETPOINT_ADJUSTING.update(orig_adj)
+            routes.IS_SYSTEM_START.update(orig_start)
 
     # -------------------------------------------------------------------------
     # 7. 50s OPEN / 75s REFILL CYCLE APPLIES TO BOTH ACTIVE & SWITCHED OPPOSITE VALVE

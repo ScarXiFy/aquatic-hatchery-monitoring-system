@@ -171,8 +171,9 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
 
     def test_startup_skips_heating_tank_adjusting_when_cooling_is_required(self):
         """
-        If initial settings require the cooling system (room temp > main_sp + 0.5),
-        the heating tank adjusting period is skipped immediately and cooling proceeds.
+        If initial settings are in cooling mode (main >= setpoint - 0.5, room >= setpoint + 0.2)
+        and heating tank is already >= setpoint, heating tank adjusting is skipped immediately
+        and cooling proceeds without enabling the heater.
         """
         orig_times = dict(routes.SETPOINT_UPDATED_AT)
         orig_start = dict(routes.IS_SYSTEM_START)
@@ -182,13 +183,13 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
             piUtils.begin_initial_startup(self.app)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
 
-            # Room is hot (30.0C > 26.0 + 0.5) and heating tank is cold (24.0C)
+            # Room is hot (30.0C >= 26.0 + 0.2), main is 29.0C (>= 25.5C), heating tank is 26.0C (>= setpoint)
             # Tick 1 immediately skips heating tank adjustment and enters MAIN_ADJUST
             piUtils.run_automated_control_cycle(
                 temperature=29.0,
                 temp_setpoint=26.0,
                 room_temp=30.0,
-                heating_tank_temp=24.0,
+                heating_tank_temp=26.0,
                 do_level=7.2,
                 do_setpoint=7.2,
             )
@@ -203,7 +204,7 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
                     temperature=29.0,
                     temp_setpoint=26.0,
                     room_temp=30.0,
-                    heating_tank_temp=24.0,
+                    heating_tank_temp=26.0,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
@@ -375,7 +376,8 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
             self.assertFalse(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
             self.assertFalse(routes.IS_SYSTEM_START["heating_tank_temperature"])
 
-            # Case B: Main tank needs cooling (30C vs 26C, room 29C) -> begins cooling on tick 1 without waiting for heater
+            # Case B: Main tank needs cooling (30C vs 26C, room 29C) with heating tank >= setpoint (26.5C)
+            # -> begins cooling on tick 1 without waiting for heater
             piUtils.cancel_pump_timers()
             piUtils.begin_initial_startup(self.app)
             for _ in range(3):
@@ -383,7 +385,7 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
                     temperature=30.0,
                     temp_setpoint=26.0,
                     room_temp=29.0,
-                    heating_tank_temp=25.0,
+                    heating_tank_temp=26.5,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
@@ -412,16 +414,27 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
         try:
             sliders = {"temperature_setpoint": 26.0, "dissolved_oxygen_setpoint": 7.2, "led_intensity": 1000.0}
 
-            # Case 1: Cooling needed (room 30C) with cold heating tank (25C) -> NOT adjusting
+            # Case 1: Cooling needed (main 29C, room 30C) with heating tank >= setpoint (26.5C) -> NOT adjusting
             piUtils.cleanupGpio()
             piUtils.initialize_system_for_startup(self.app)
-            latest_cool = {"temperature": 29.0, "room_temperature": 30.0, "heating_tank_temperature": 25.0, "dissolved_oxygen": 7.2}
+            latest_cool = {"temperature": 29.0, "room_temperature": 30.0, "heating_tank_temperature": 26.5, "dissolved_oxygen": 7.2}
             with patch.object(routes, "get_control_settings", return_value=sliders), \
                  patch.object(routes, "get_latest_reading", return_value=latest_cool):
                 res = self.client.post("/api/maintenance/mode", json={"active": False})
                 self.assertEqual(res.status_code, 200)
             self.assertFalse(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
             self.assertFalse(routes.IS_SYSTEM_START["heating_tank_temperature"])
+            piUtils.cancel_pump_timers()
+
+            # Case 1b: Cooling needed (main 29C, room 30C) with heating tank < setpoint (25.0C) -> Adjusting up to setpoint
+            piUtils.cleanupGpio()
+            piUtils.initialize_system_for_startup(self.app)
+            latest_cool_cold_ht = {"temperature": 29.0, "room_temperature": 30.0, "heating_tank_temperature": 25.0, "dissolved_oxygen": 7.2}
+            with patch.object(routes, "get_control_settings", return_value=sliders), \
+                 patch.object(routes, "get_latest_reading", return_value=latest_cool_cold_ht):
+                res = self.client.post("/api/maintenance/mode", json={"active": False})
+                self.assertEqual(res.status_code, 200)
+            self.assertTrue(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
             piUtils.cancel_pump_timers()
 
             # Case 2: Heating needed (room 22C) and heating tank already >= 32.0C -> NOT adjusting

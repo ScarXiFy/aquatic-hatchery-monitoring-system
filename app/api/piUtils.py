@@ -167,8 +167,10 @@ _valve_refill_active = None      # "heating" or "cooling" or None
 _valve_open_deadline = None
 _valve_refill_deadline = None
 
-# Heating tank sensor-based control constants (no user setpoint; derived from main tank setpoint + 6C, capped at 38C cutoff / 40C max)
-HEATING_TANK_SETPOINT_OFFSET = 6.0     # Heating tank heats up to +6C above main tank setpoint
+# Heating tank sensor-based control constants (no user setpoint; derived from main tank setpoint, capped at 38C cutoff / 40C max)
+HEATING_TANK_SETPOINT_OFFSET = 6.0     # Heating tank heats up to +6C above main setpoint when main_temp < setpoint - 0.5C
+HEATING_TANK_COLD_ROOM_OFFSET = 2.0    # Heating tank heats up to +2C above main setpoint when main_temp >= setpoint - 0.5C and room_temp <= setpoint - 0.2C
+HEATING_TANK_WARM_ROOM_OFFSET = 0.0    # Heating tank floor (>= setpoint) when main_temp >= setpoint - 0.5C and room_temp > setpoint - 0.2C
 HEATING_TANK_HARD_CUTOFF = 38.0        # Disable immersion heater immediately if heating tank reaches 38C
 HEATING_TANK_MAX_SAFE_TEMP = 40.0      # Heating tank must never exceed 40C
 _heating_tank_adjusting = False
@@ -1469,11 +1471,13 @@ if isRpiPresent:
 
 # -----------------------Control logic-----------------------
 # Default tolerances:
-#   Temperature      : +-0.5 °C
+#   Main Tank Temp   : +-0.5 °C
+#   Room Temp        : +-0.2 °C
 #   Dissolved Oxygen : +-0.3 mg/L
 
-TEMP_TOLERANCE = 0.5   # degC either side of setpoint
-DO_TOLERANCE   = 0.3   # mg/L either side of setpoint
+TEMP_TOLERANCE = 0.5       # degC either side of setpoint for main tank temperature
+ROOM_TEMP_TOLERANCE = 0.2  # degC either side of setpoint for all room temp vs main tank setpoint comparisons
+DO_TOLERANCE   = 0.3       # mg/L either side of setpoint
 DO_TRIG_INTERVAL = 30.0
 _last_do_trig_time = 0.0
 
@@ -1624,17 +1628,47 @@ def get_temperature_regulation_focus():
     return _active_thermal_system
 
 
-def get_heating_tank_target_temp(main_temp_setpoint: float) -> float:
+def get_heating_tank_target_temp(
+    main_temp_setpoint: float,
+    main_temp=None,
+    room_temp=None,
+    main_tolerance: float = TEMP_TOLERANCE,
+    room_tolerance: float = ROOM_TEMP_TOLERANCE,
+) -> float:
     """
-    Compute the effective immersion heater shutoff target temperature from the main tank setpoint:
-    +6.0C above the main tank setpoint, capped at HEATING_TANK_HARD_CUTOFF (38.0C)
-    so the heating tank never exceeds HEATING_TANK_MAX_SAFE_TEMP (40.0C).
+    Compute the effective immersion heater shutoff target temperature from the main tank setpoint,
+    capped at HEATING_TANK_HARD_CUTOFF (38.0C) so the heating tank never exceeds 40.0C:
+    - If main tank temperature is valid and below `setpoint - 0.5C` (`main_temp < setpoint - 0.5`):
+      target = min(38.0C, setpoint + 6.0C) regardless of room temperature.
+    - If main tank temperature is already at/above `setpoint - 0.5C` (`main_temp >= setpoint - 0.5`):
+      compare room temperature against setpoint using +-0.2C threshold:
+      * room_temp <= setpoint - 0.2C (colder than setpoint): target = min(38.0C, setpoint + 2.0C).
+      * otherwise (room_temp warmer >= setpoint + 0.2C, within +-0.2C, or unavailable):
+        target = min(38.0C, setpoint) so the heating tank does not drop below setpoint.
+    - If main tank temperature is not provided/invalid, defaults to min(38.0C, setpoint + 6.0C).
     """
     try:
-        sp = float(main_temp_setpoint)
+        sp = round(float(main_temp_setpoint), 4)
     except (TypeError, ValueError):
         sp = 26.0
-    return min(HEATING_TANK_HARD_CUTOFF, round(sp + HEATING_TANK_SETPOINT_OFFSET, 4))
+
+    main_valid = not _is_invalid_temp_reading(main_temp)
+    room_valid = not _is_invalid_temp_reading(room_temp)
+
+    if main_valid:
+        main_val = round(float(main_temp), 4)
+        main_low = round(sp - float(main_tolerance), 4)
+        room_low = round(sp - float(room_tolerance), 4)
+        if main_val < main_low:
+            offset = HEATING_TANK_SETPOINT_OFFSET
+        elif room_valid and round(float(room_temp), 4) <= room_low:
+            offset = HEATING_TANK_COLD_ROOM_OFFSET
+        else:
+            offset = HEATING_TANK_WARM_ROOM_OFFSET
+    else:
+        offset = HEATING_TANK_SETPOINT_OFFSET
+
+    return min(HEATING_TANK_HARD_CUTOFF, round(sp + offset, 4))
 
 
 def requires_heating_system_for_settings(
@@ -1642,39 +1676,46 @@ def requires_heating_system_for_settings(
     temp_setpoint,
     room_temp=None,
     tolerance: float = TEMP_TOLERANCE,
+    room_tolerance: float = ROOM_TEMP_TOLERANCE,
+    heating_tank_temp=None,
 ) -> bool:
     """
-    Determine whether the current/initial settings require the heating system to be activated:
-    - If room temp is valid and colder than setpoint by >= tolerance (`room_temp <= setpoint - 0.5`),
-      and main tank temperature has not yet met setpoint (`main_temp < setpoint` or unavailable) -> True.
-    - If room temp is valid and warmer than setpoint by >= tolerance (`room_temp >= setpoint + 0.5`) -> False.
-    - If room temp is unavailable or within +-tolerance of setpoint -> fallback to main tank temp vs setpoint
-      (`main_temp <= setpoint - 0.5` -> True, else False).
+    Determine whether the current/initial settings require heating tank warmup / heating:
+    - If `heating_tank_temp` is provided and valid: returns True iff heating tank temp is below
+      the tiered target `get_heating_tank_target_temp(temp_setpoint, main_temp, room_temp)`.
+    - Otherwise (no heating_tank_temp provided):
+      * If main tank is below `setpoint - 0.5C` (`main_temp < setpoint - 0.5`) -> True regardless of room temp.
+      * If room temp is valid and colder than setpoint by >= 0.2C (`room_temp <= setpoint - 0.2`) -> True.
+      * Otherwise -> False.
     """
     if temp_setpoint is None:
         return False
     try:
         sp = round(float(temp_setpoint), 4)
         tol = float(tolerance)
+        rtol = float(room_tolerance)
     except (TypeError, ValueError):
         return False
-    low = round(sp - tol, 4)
-    high = round(sp + tol, 4)
 
+    if heating_tank_temp is not None and not _is_invalid_temp_reading(heating_tank_temp):
+        ht_target = get_heating_tank_target_temp(
+            sp,
+            main_temp=main_temp,
+            room_temp=room_temp,
+            main_tolerance=tol,
+            room_tolerance=rtol,
+        )
+        return round(float(heating_tank_temp), 4) < ht_target
+
+    low = round(sp - tol, 4)
+    room_low = round(sp - rtol, 4)
     room_valid = not _is_invalid_temp_reading(room_temp)
     main_valid = not _is_invalid_temp_reading(main_temp)
 
-    if room_valid:
-        rt = round(float(room_temp), 4)
-        if rt <= low:
-            if not main_valid:
-                return True
-            return round(float(main_temp), 4) < sp
-        if rt >= high:
-            return False
-
-    if main_valid:
-        return round(float(main_temp), 4) <= low
+    if main_valid and round(float(main_temp), 4) < low:
+        return True
+    if room_valid and round(float(room_temp), 4) <= room_low:
+        return True
     return False
 
 
@@ -1708,18 +1749,22 @@ def applyHeatingTankControl(
     consecutive_required: int = TEMP_CONSECUTIVE_REQUIRED,
     heating_enabled: bool = None,
     setpoint: float = None,
+    main_temp: float = None,
+    room_temp: float = None,
 ):
     """
     Immersion heater control logic:
-    - No user-configured heating tank setpoint; target is derived from main tank setpoint + 6.0C,
-      capped at 38.0C so the heating tank never exceeds 40.0C.
+    - No user-configured heating tank setpoint; tiered target derived from main tank setpoint,
+      capped at 38.0C so the heating tank never exceeds 40.0C:
+      * If main_temp < setpoint - 0.5C: maintain >= min(38.0C, setpoint + 6.0C) regardless of room temp.
+      * If main_temp >= setpoint - 0.5C and room_temp <= setpoint - 0.2C: maintain >= min(38.0C, setpoint + 2.0C).
+      * If main_temp >= setpoint - 0.5C and room_temp > setpoint - 0.2C (or unavailable): maintain >= min(38.0C, setpoint).
     - Disables the heater IMMEDIATELY if heating tank temperature reaches >= 38.0C.
-    - Heater can ONLY enable if:
-      1. The heating system is currently activated/required (`heating_enabled` is True).
-      2. The heating valve is currently CLOSED (`heatingValvePosition == 0`).
-      3. Heating tank temperature is < min(38.0C, main_temp_setpoint + 6.0C) for 3 consecutive readings.
-      4. Heating tank sensor is valid (not in N/A safety lockout).
-    - Disables the heater immediately once heating tank temperature reaches >= min(38.0C, main_temp_setpoint + 6.0C).
+    - Safety interlocks (always enforced):
+      1. Heating valve must be CLOSED (`heatingValvePosition == 0`).
+      2. Heating tank sensor must be valid (not in N/A safety lockout) and main tank sensor not in N/A lockout.
+      3. Heating tank temperature must be < effective target for 3 consecutive readings to turn ON.
+      4. Disables the heater immediately once heating tank temperature reaches >= effective target.
     """
     global _heating_tank_adjusting
     global _heating_tank_consecutive_low, _heating_tank_consecutive_optimal
@@ -1733,10 +1778,21 @@ def applyHeatingTankControl(
         _set_heater_relay(False)
         return
 
+    if _main_temp_sensor_na_lockout:
+        _heating_tank_consecutive_low = 0
+        if heaterActive:
+            print("[CONTROL][SAFETY] Main tank sensor N/A lockout active - disabling immersion heater")
+        _set_heater_relay(False)
+        return
+
     sp_source = main_temp_setpoint if main_temp_setpoint is not None else setpoint
     if sp_source is None:
         sp_source = _last_main_temp_setpoint if _last_main_temp_setpoint is not None else 26.0
-    effective_cutoff = get_heating_tank_target_temp(sp_source)
+    effective_cutoff = get_heating_tank_target_temp(
+        sp_source,
+        main_temp=main_temp,
+        room_temp=room_temp,
+    )
 
     temp_val = round(float(heating_tank_temp), 4)
 
@@ -1754,20 +1810,12 @@ def applyHeatingTankControl(
         _set_heater_relay(False)
         return
 
-    if heating_enabled is None:
-        heating_allowed = (
-            startupPhase == STARTUP_PHASE_HEATING_TANK_ADJUST
-            or _active_thermal_system == "heating"
-        )
-    else:
-        heating_allowed = bool(heating_enabled)
-
-    if not heating_allowed:
+    if heating_enabled is not None and not bool(heating_enabled):
         _heating_tank_consecutive_low = 0
         if _heating_tank_adjusting:
             _heating_tank_adjusting = False
         if heaterActive:
-            print("[CONTROL] Heating system not active - disabling immersion heater")
+            print("[CONTROL] Heating explicitly disabled - disabling immersion heater")
         _set_heater_relay(False)
         return
 
@@ -1789,14 +1837,14 @@ def applyHeatingTankControl(
             if not heaterActive:
                 print(
                     f"[CONTROL] Heating tank temp LOW{phase_label} ({temp_val}C < {effective_cutoff}C, "
-                    f"main setpoint {float(sp_source):.1f}C + {HEATING_TANK_SETPOINT_OFFSET:.0f}C) "
+                    f"main setpoint {float(sp_source):.1f}C) "
                     f"[reading {_heating_tank_consecutive_low}/{consecutive_required}] - activating immersion heater"
                 )
             _set_heater_relay(True)
         else:
             print(
                 f"[CONTROL] Heating tank temp LOW{phase_label} ({temp_val}C < {effective_cutoff}C, "
-                f"main setpoint {float(sp_source):.1f}C + {HEATING_TANK_SETPOINT_OFFSET:.0f}C) "
+                f"main setpoint {float(sp_source):.1f}C) "
                 f"[reading {_heating_tank_consecutive_low}/{consecutive_required}] - "
                 f"waiting for {consecutive_required} consecutive readings before activating heater"
             )
@@ -1820,16 +1868,17 @@ def applyTemperatureControl(
     secondary_temp: float = None,
     consecutive_required: int = TEMP_CONSECUTIVE_REQUIRED,
     room_temp: float = None,
+    room_tolerance: float = ROOM_TEMP_TOLERANCE,
 ):
     """
     Maintains main tank water temperature with continuous full-open circulation (no 90% closed state):
     - Peltier cooling modules: ALWAYS enabled during normal operation.
     - Mixer & Main valve: ALWAYS enabled during normal operation.
     - Room temp sensor (formerly mixing tank sensor) determines active thermal system:
-      - Compares room_temp vs main tank setpoint with +-0.5C trigger point for 3 consecutive readings:
-        * room_temp <= setpoint - 0.5 for 3 readings -> Heating System mode.
-        * room_temp >= setpoint + 0.5 for 3 readings -> Cooling System mode.
-        * If room_temp is unavailable or within +-0.5C of setpoint -> falls back to main tank temp vs setpoint (+-0.5C for 3 readings).
+      - Compares room_temp vs main tank setpoint with +-0.2C trigger point for 3 consecutive readings:
+        * room_temp <= setpoint - 0.2 for 3 readings -> Heating System mode.
+        * room_temp >= setpoint + 0.2 for 3 readings -> Cooling System mode.
+        * If room_temp is unavailable or within +-0.2C of setpoint -> falls back to main tank temp vs setpoint (+-0.5C for 3 readings).
     - Valve operation (binary 0% closed or 100% open only; whichever valve is open runs 50s open / 75s refill cycles):
       - When Heating System mode is active:
         * If main tank temperature is not yet met (on mode entry `< setpoint`, or during standby `<= setpoint - 0.5` for 3 readings):
@@ -1837,7 +1886,6 @@ def applyTemperatureControl(
         * Once setpoint is reached (`temperature >= setpoint`):
           Switches to COOLING valve OPEN (100%) continuously, heating valve CLOSED (0%).
       - When Cooling System mode is active:
-        * Immersion heater is disabled.
         * If main tank temperature is not yet met (on mode entry `> setpoint - 0.5`, or during standby `>= setpoint + 0.5` for 3 readings):
           Cooling valve OPENS (100%), heating valve CLOSES (0%).
         * Once -0.5 from setpoint is reached (`temperature <= setpoint - 0.5`):
@@ -1894,6 +1942,8 @@ def applyTemperatureControl(
 
     high = round(setpoint_rounded + tolerance, 4)
     low = round(setpoint_rounded - tolerance, 4)
+    room_high = round(setpoint_rounded + float(room_tolerance), 4)
+    room_low = round(setpoint_rounded - float(room_tolerance), 4)
 
     # Resolve room temperature reading (formerly secondary/mixing tank sensor)
     resolved_room = room_temp if room_temp is not None else secondary_temp
@@ -1915,7 +1965,7 @@ def applyTemperatureControl(
     prev_system = _active_thermal_system
     mode_just_activated = False
 
-    if resolved_room is not None and resolved_room <= low:
+    if resolved_room is not None and resolved_room <= room_low:
         _room_consecutive_cold += 1
         _room_consecutive_warm = 0
         if _room_consecutive_cold >= consecutive_required:
@@ -1925,10 +1975,10 @@ def applyTemperatureControl(
             _temp_regulation_focus = "heating"
         else:
             print(
-                f"[CONTROL] Room temp COLDER than setpoint ({resolved_room}C <= {low}C) "
+                f"[CONTROL] Room temp COLDER than setpoint ({resolved_room}C <= {room_low}C) "
                 f"[reading {_room_consecutive_cold}/{consecutive_required}] - waiting for {consecutive_required} consecutive readings"
             )
-    elif resolved_room is not None and resolved_room >= high:
+    elif resolved_room is not None and resolved_room >= room_high:
         _room_consecutive_warm += 1
         _room_consecutive_cold = 0
         if _room_consecutive_warm >= consecutive_required:
@@ -1938,11 +1988,11 @@ def applyTemperatureControl(
             _temp_regulation_focus = "cooling"
         else:
             print(
-                f"[CONTROL] Room temp WARMER than setpoint ({resolved_room}C >= {high}C) "
+                f"[CONTROL] Room temp WARMER than setpoint ({resolved_room}C >= {room_high}C) "
                 f"[reading {_room_consecutive_warm}/{consecutive_required}] - waiting for {consecutive_required} consecutive readings"
             )
     else:
-        # Room temp is unavailable or within +-0.5C of setpoint -> fall back to main tank temp vs setpoint (+-0.5C)
+        # Room temp is unavailable or within +-0.2C of setpoint -> fall back to main tank temp vs setpoint (+-0.5C)
         _room_consecutive_cold = 0
         _room_consecutive_warm = 0
         if temp_rounded <= low and _active_thermal_system != "heating":
@@ -1964,9 +2014,8 @@ def applyTemperatureControl(
             _temp_consecutive_low = 0
 
     if _active_thermal_system is None:
-        # Still debouncing initial mode or both room temp and main tank are within +-0.5C of setpoint.
-        # Keep continuous full-open circulation if both valves are closed (default cooling valve open, heater OFF).
-        _set_heater_relay(False)
+        # Still debouncing initial mode or both room temp and main tank are within neutral bounds.
+        # Keep continuous full-open circulation if both valves are closed (default cooling valve open).
         if heatingValvePosition == 0 and coolingValvePosition == 0 and _valve_refill_active is None:
             _set_active_open_valve("cooling")
         return
@@ -2040,7 +2089,6 @@ def applyTemperatureControl(
 
     elif _active_thermal_system == "cooling":
         last_temp_system = "cooling"
-        _set_heater_relay(False)
         heatingSystem(False)
         coolingSystem(True)
 
@@ -2188,11 +2236,12 @@ def begin_initial_startup(app=None):
             if init_room is None:
                 init_room = initial_reading.get("mixing_temperature")
             init_ht = initial_reading.get("heating_tank_temperature")
-            needs_heating = requires_heating_system_for_settings(init_main, main_sp, init_room)
-            ht_target = get_heating_tank_target_temp(main_sp)
-            if not needs_heating:
-                needs_heating_adjust = False
-            elif not _is_invalid_temp_reading(init_ht) and round(float(init_ht), 4) >= ht_target:
+            ht_target = get_heating_tank_target_temp(
+                main_sp,
+                main_temp=init_main,
+                room_temp=init_room,
+            )
+            if not _is_invalid_temp_reading(init_ht) and round(float(init_ht), 4) >= ht_target:
                 needs_heating_adjust = False
 
         if needs_heating_adjust:
@@ -2271,12 +2320,17 @@ def run_automated_control_cycle(
     resolved_room = room_temp if room_temp is not None else secondary_temp
 
     if startupPhase == STARTUP_PHASE_HEATING_TANK_ADJUST:
-        needs_heating = requires_heating_system_for_settings(
-            temperature, temp_setpoint, resolved_room
+        ht_target = (
+            get_heating_tank_target_temp(
+                temp_setpoint,
+                main_temp=temperature,
+                room_temp=resolved_room,
+            )
+            if temp_setpoint is not None
+            else HEATING_TANK_HARD_CUTOFF
         )
-        ht_target = get_heating_tank_target_temp(temp_setpoint) if temp_setpoint is not None else HEATING_TANK_HARD_CUTOFF
 
-        if not needs_heating:
+        if temp_setpoint is None:
             _heating_tank_adjusting = False
             _startup_heating_tank_ready = True
             startupPhase = STARTUP_PHASE_MAIN_ADJUST
@@ -2287,10 +2341,6 @@ def run_automated_control_cycle(
                 api_routes.SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
             except Exception:
                 pass
-            print(
-                "[STARTUP] Initial settings do not require heating system - "
-                "skipping heating tank adjusting phase and continuing normal execution"
-            )
         elif (
             not heaterActive
             and _heating_tank_consecutive_low == 0
@@ -2313,7 +2363,7 @@ def run_automated_control_cycle(
                 f"({ht_target}C) at startup - skipping heating tank adjusting phase"
             )
         else:
-            # Heating system IS required and heating tank needs warmup -> keep both valves CLOSED (0%)
+            # Heating tank needs warmup to reach tiered target -> keep both valves CLOSED (0%)
             setHeatingValvePosition(0)
             setCoolingValvePosition(0)
 
@@ -2322,6 +2372,8 @@ def run_automated_control_cycle(
                 heating_tank_temp,
                 main_temp_setpoint=temp_setpoint,
                 heating_enabled=True,
+                main_temp=temperature,
+                room_temp=resolved_room,
             )
 
             # Allow DO adjustment in parallel while waiting for heating tank warmup
@@ -2347,7 +2399,12 @@ def run_automated_control_cycle(
     if startupPhase == STARTUP_PHASE_MAIN_ADJUST:
         if temp_setpoint is not None or _is_invalid_temp_reading(temperature):
             applyTemperatureControl(temperature, temp_setpoint, room_temp=resolved_room)
-        applyHeatingTankControl(heating_tank_temp, main_temp_setpoint=temp_setpoint)
+        applyHeatingTankControl(
+            heating_tank_temp,
+            main_temp_setpoint=temp_setpoint,
+            main_temp=temperature,
+            room_temp=resolved_room,
+        )
         if do_level is not None and do_setpoint is not None:
             applyDissolvedOxygenControl(do_level, do_setpoint)
 
@@ -2379,7 +2436,12 @@ def run_automated_control_cycle(
     # Normal automated operation (STARTUP_PHASE_RUNNING or STARTUP_PHASE_IDLE)
     if temp_setpoint is not None or _is_invalid_temp_reading(temperature):
         applyTemperatureControl(temperature, temp_setpoint, room_temp=resolved_room)
-    applyHeatingTankControl(heating_tank_temp, main_temp_setpoint=temp_setpoint)
+    applyHeatingTankControl(
+        heating_tank_temp,
+        main_temp_setpoint=temp_setpoint,
+        main_temp=temperature,
+        room_temp=resolved_room,
+    )
     if do_level is not None and do_setpoint is not None:
         applyDissolvedOxygenControl(do_level, do_setpoint)
 

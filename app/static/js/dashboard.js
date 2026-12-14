@@ -53,9 +53,32 @@
     },
   };
 
-  function getHeatingTankTarget() {
+  function getHeatingTankTarget(reading = latestReading) {
     const mainSp = Number(controlState.temperature_setpoint);
     const base = Number.isNaN(mainSp) ? 26 : mainSp;
+    const rawMain = reading ? reading.temperature : null;
+    const mainVal =
+      rawMain !== null && rawMain !== undefined && rawMain !== "" && rawMain !== "N/A"
+        ? Number(rawMain)
+        : NaN;
+    if (Number.isFinite(mainVal) && Math.abs(mainVal - 85.0) >= 0.01) {
+      if (mainVal < base - 0.5 - 1e-9) {
+        return Math.min(38.0, base + 6.0);
+      }
+      const rawRoom = reading
+        ? (reading.room_temperature !== undefined && reading.room_temperature !== null
+            ? reading.room_temperature
+            : reading.mixing_temperature)
+        : null;
+      const roomVal =
+        rawRoom !== null && rawRoom !== undefined && rawRoom !== "" && rawRoom !== "N/A"
+          ? Number(rawRoom)
+          : NaN;
+      if (Number.isFinite(roomVal) && Math.abs(roomVal - 85.0) >= 0.01 && roomVal <= base - 0.2 + 1e-9) {
+        return Math.min(38.0, base + 2.0);
+      }
+      return Math.min(38.0, base);
+    }
     return Math.min(38.0, base + 6.0);
   }
 
@@ -1457,6 +1480,9 @@
   function updateGauges(reading) {
     const seq = getReadingSeqFor(reading);
     latestReading = reading;
+    if (setpointTrackers.heating_tank_temperature) {
+      setpointTrackers.heating_tank_temperature.targetSetpoint = getHeatingTankTarget(reading);
+    }
     const ownsEvalSeq = activeEvalReadingSeq === null;
     if (ownsEvalSeq) {
       activeEvalReadingSeq = seq;

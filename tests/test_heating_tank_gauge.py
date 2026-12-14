@@ -220,10 +220,11 @@ const code = fs.readFileSync(process.argv[1], "utf8");
 vm.runInNewContext(code, sandbox);
 domReadyCallbacks.forEach((cb) => cb());
 
-function emitReading(htTemp) {
+function emitReading(htTemp, mainTemp = 26.0, roomTemp = 26.0) {
   socketHandlers.sensor_update({
     timestamp: new Date().toISOString(),
-    temperature: 26.0,
+    temperature: mainTemp,
+    room_temperature: roomTemp,
     heating_tank_temperature: htTemp,
     dissolved_oxygen: 7.2,
     salinity: 15.0,
@@ -265,15 +266,15 @@ socketHandlers.controls_updated({
   is_system_start: { temperature: true, heating_tank_temperature: true, dissolved_oxygen: false },
   adjusting_state: { temperature: true, heating_tank_temperature: true, dissolved_oxygen: false },
 });
-const adjustingBelowTarget = emitReading(29.0);
-const warningDuringAdjusting = emitReading(41.5);
-const criticalDuringAdjusting = emitReading(42.5);
-emitReading(31.9);
-emitReading(31.9);
-const stillAdjustingBelowTarget = emitReading(31.9);
-emitReading(32.0);
-emitReading(32.0);
-const optimalAtDerivedTarget = emitReading(32.0);
+const adjustingBelowTarget = emitReading(29.0, 23.0, 30.0);
+const warningDuringAdjusting = emitReading(41.5, 23.0, 30.0);
+const criticalDuringAdjusting = emitReading(42.5, 23.0, 30.0);
+emitReading(31.9, 23.0, 30.0);
+emitReading(31.9, 23.0, 30.0);
+const stillAdjustingBelowTarget = emitReading(31.9, 23.0, 30.0);
+emitReading(32.0, 23.0, 30.0);
+emitReading(32.0, 23.0, 30.0);
+const optimalAtDerivedTarget = emitReading(32.0, 23.0, 30.0);
 
 console.log(JSON.stringify({
   waiting,

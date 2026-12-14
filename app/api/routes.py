@@ -93,7 +93,9 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
         SETPOINT_ADJUSTING[metric] = not is_optimal
         IS_SYSTEM_START[metric] = not is_optimal
 
-    # Heating tank adjusting at initial launch is ONLY necessary if initial settings require heating
+    # Heating tank adjusting at initial launch is necessary whenever heating tank temp
+    # is below the tiered target (setpoint+6C if main < setpoint-0.5C, else setpoint+2C
+    # if room <= setpoint-0.2C, else setpoint; capped at 38C)
     SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
     SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
     ht_needs_adjust = bool(piUtils._heating_tank_adjusting)
@@ -105,11 +107,12 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
             if room_temp is None:
                 room_temp = reading.get("mixing_temperature")
             ht_temp = reading.get("heating_tank_temperature")
-            needs_heating = piUtils.requires_heating_system_for_settings(main_temp, main_sp, room_temp)
-            ht_target = piUtils.get_heating_tank_target_temp(main_sp)
-            if not needs_heating:
-                ht_needs_adjust = False
-            elif not piUtils._is_invalid_temp_reading(ht_temp) and round(float(ht_temp), 4) >= ht_target:
+            ht_target = piUtils.get_heating_tank_target_temp(
+                main_sp,
+                main_temp=main_temp,
+                room_temp=room_temp,
+            )
+            if not piUtils._is_invalid_temp_reading(ht_temp) and round(float(ht_temp), 4) >= ht_target:
                 ht_needs_adjust = False
             else:
                 ht_needs_adjust = True
@@ -182,8 +185,8 @@ def update_adjusting_state_for_reading(
         except (TypeError, ValueError):
             pass
 
-    # Heating tank adjusting clears immediately if heating system is not required,
-    # or after `required_count` consecutive readings at/above min(38C, main_temp_setpoint + 6C).
+    # Heating tank adjusting clears after `required_count` consecutive readings
+    # at/above the tiered target (min(38C, setpoint+6C / setpoint+2C / setpoint)).
     if SETPOINT_ADJUSTING.get("heating_tank_temperature"):
         main_sp = targets.get("temperature_setpoint")
         if main_sp is not None:
@@ -193,26 +196,23 @@ def update_adjusting_state_for_reading(
                 room_temp = reading.get("room_temperature")
                 if room_temp is None:
                     room_temp = reading.get("mixing_temperature")
-                if IS_SYSTEM_START.get("heating_tank_temperature") and not piUtils.requires_heating_system_for_settings(
-                    main_temp, num_main_sp, room_temp
-                ):
-                    SETPOINT_ADJUSTING["heating_tank_temperature"] = False
-                    IS_SYSTEM_START["heating_tank_temperature"] = False
-                    SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
-                else:
-                    ht_val = reading.get("heating_tank_temperature")
-                    ht_target = piUtils.get_heating_tank_target_temp(num_main_sp)
-                    if ht_val is not None and not piUtils._is_invalid_temp_reading(ht_val):
-                        if round(float(ht_val), 4) >= ht_target:
-                            SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = (
-                                SETPOINT_ADJUSTING_OPTIMAL_STREAK.get("heating_tank_temperature", 0) + 1
-                            )
-                            if SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] >= required_count:
-                                SETPOINT_ADJUSTING["heating_tank_temperature"] = False
-                                IS_SYSTEM_START["heating_tank_temperature"] = False
-                                SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
-                        else:
+                ht_val = reading.get("heating_tank_temperature")
+                ht_target = piUtils.get_heating_tank_target_temp(
+                    num_main_sp,
+                    main_temp=main_temp,
+                    room_temp=room_temp,
+                )
+                if ht_val is not None and not piUtils._is_invalid_temp_reading(ht_val):
+                    if round(float(ht_val), 4) >= ht_target:
+                        SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = (
+                            SETPOINT_ADJUSTING_OPTIMAL_STREAK.get("heating_tank_temperature", 0) + 1
+                        )
+                        if SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] >= required_count:
+                            SETPOINT_ADJUSTING["heating_tank_temperature"] = False
+                            IS_SYSTEM_START["heating_tank_temperature"] = False
                             SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+                    else:
+                        SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
             except (TypeError, ValueError):
                 pass
     else:
