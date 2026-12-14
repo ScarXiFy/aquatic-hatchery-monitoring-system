@@ -13,11 +13,13 @@ from pathlib import Path
 
 W1_BASE_DIR = Path("/sys/bus/w1/devices")
 MAIN_TANK_DEVICE_ID = "28-000000b197bd"
-MIXING_TANK_DEVICE_ID = "28-000000b260f4"
+ROOM_TEMP_DEVICE_ID = "28-000000b260f4"
+MIXING_TANK_DEVICE_ID = ROOM_TEMP_DEVICE_ID
 HEATING_TANK_DEVICE_ID = os.environ.get("HEATING_TANK_DEVICE_ID", "").strip() or "28-0623c3671909"
 
 MAIN_TANK_DEVICE_FILE = W1_BASE_DIR / MAIN_TANK_DEVICE_ID / "w1_slave"
-MIXING_TANK_DEVICE_FILE = W1_BASE_DIR / MIXING_TANK_DEVICE_ID / "w1_slave"
+ROOM_TEMP_DEVICE_FILE = W1_BASE_DIR / ROOM_TEMP_DEVICE_ID / "w1_slave"
+MIXING_TANK_DEVICE_FILE = ROOM_TEMP_DEVICE_FILE
 HEATING_TANK_DEVICE_FILE = W1_BASE_DIR / HEATING_TANK_DEVICE_ID / "w1_slave"
 
 
@@ -68,20 +70,20 @@ def resolve_main_tank_device_file(custom_device_id: str | None = None) -> Path:
     return MAIN_TANK_DEVICE_FILE
 
 
-def resolve_mixing_tank_device_file(custom_device_id: str | None = None) -> Path:
+def resolve_room_temp_device_file(custom_device_id: str | None = None) -> Path:
     """
-    Resolves the mixing tank DS18B20 w1_slave file path.
+    Resolves the room temperature DS18B20 w1_slave file path (formerly mixing tank sensor).
     1. If custom_device_id is provided, uses that.
-    2. If MIXING_TANK_DEVICE_FILE exists, returns that.
-    3. Auto-discovers any connected 28-* device not assigned to main tank.
+    2. If ROOM_TEMP_DEVICE_FILE exists, returns that.
+    3. Auto-discovers any connected 28-* device not assigned to main or heating tank.
     4. If only 1 device is found, returns that.
-    5. Fallback: MIXING_TANK_DEVICE_FILE.
+    5. Fallback: ROOM_TEMP_DEVICE_FILE.
     """
     if custom_device_id:
         return W1_BASE_DIR / custom_device_id / "w1_slave"
 
-    if MIXING_TANK_DEVICE_FILE.exists():
-        return MIXING_TANK_DEVICE_FILE
+    if ROOM_TEMP_DEVICE_FILE.exists():
+        return ROOM_TEMP_DEVICE_FILE
 
     devices = discover_w1_sensors()
     other_devices = [d for d in devices if d not in (MAIN_TANK_DEVICE_ID, HEATING_TANK_DEVICE_ID)]
@@ -90,7 +92,10 @@ def resolve_mixing_tank_device_file(custom_device_id: str | None = None) -> Path
     if devices:
         return W1_BASE_DIR / devices[0] / "w1_slave"
 
-    return MIXING_TANK_DEVICE_FILE
+    return ROOM_TEMP_DEVICE_FILE
+
+
+resolve_mixing_tank_device_file = resolve_room_temp_device_file
 
 
 def is_w1_sensor_available(device_file: Path | str = MAIN_TANK_DEVICE_FILE) -> bool:
@@ -190,9 +195,9 @@ def resolve_heating_tank_device_file(custom_device_id: str | None = None) -> Pat
     return HEATING_TANK_DEVICE_FILE
 
 
-def read_mixing_tank_temp(device_file: Path | str | None = None, device_id: str | None = None) -> float | None:
+def read_room_temp(device_file: Path | str | None = None, device_id: str | None = None) -> float | None:
     """
-    Reads the temperature (°C) of the Mixing Tank DS18B20 sensor.
+    Reads the temperature (°C) of the Room Temp DS18B20 sensor (formerly mixing tank sensor).
     Supports overriding device file or ID, with auto-discovery fallback.
     """
     if device_file is not None:
@@ -200,9 +205,12 @@ def read_mixing_tank_temp(device_file: Path | str | None = None, device_id: str 
     elif device_id is not None:
         target_file = W1_BASE_DIR / device_id / "w1_slave"
     else:
-        target_file = resolve_mixing_tank_device_file()
+        target_file = resolve_room_temp_device_file()
 
     return read_ds18b20(target_file)
+
+
+read_mixing_tank_temp = read_room_temp
 
 
 def read_heating_tank_temp(device_file: Path | str | None = None, device_id: str | None = None) -> float | None:

@@ -63,6 +63,11 @@ SENSOR_NORMALIZATION = {
     "mixing": "mixing_temp",
     "mixing_tank_temp": "mixing_temp",
     "mixing_temperature": "mixing_temp",
+    "room_temp": "mixing_temp",
+    "temp_room": "mixing_temp",
+    "room": "mixing_temp",
+    "room_temperature": "mixing_temp",
+    "room_temp_sensor": "mixing_temp",
     "heating_temp": "heating_temp",
     "temp_heating": "heating_temp",
     "heating": "heating_temp",
@@ -465,6 +470,7 @@ def row_to_reading(row, calibrations=None):
         "dissolved_oxygen": cal_do,
         "salinity": cal_sal,
         "ph": cal_ph,
+        "room_temperature": cal_mix,
         "mixing_temperature": cal_mix,
         "heating_tank_temperature": cal_heating,
         # Per-sensor detection status (False -> gauge displays N/A)
@@ -473,6 +479,7 @@ def row_to_reading(row, calibrations=None):
             "dissolved_oxygen": cal_do is not None,
             "salinity": cal_sal is not None,
             "ph": cal_ph is not None,
+            "room_temperature": cal_mix is not None,
             "mixing_temperature": cal_mix is not None,
             "heating_tank_temperature": cal_heating is not None,
         },
@@ -484,6 +491,7 @@ def row_to_reading(row, calibrations=None):
         "raw_dissolved_oxygen": raw_do,
         "raw_salinity": raw_sal,
         "raw_ph": raw_ph,
+        "raw_room_temperature": raw_mix,
         "raw_mixing_temperature": raw_mix,
         "raw_heating_tank_temperature": raw_heating,
         "raw": {
@@ -491,6 +499,7 @@ def row_to_reading(row, calibrations=None):
             "dissolved_oxygen": raw_do,
             "salinity": raw_sal,
             "ph": raw_ph,
+            "room_temperature": raw_mix,
             "mixing_temperature": raw_mix,
             "heating_tank_temperature": raw_heating,
         },
@@ -525,7 +534,10 @@ def create_sensor_reading(reading):
     raw_do = _extract_raw_sensor_value(reading, "raw_dissolved_oxygen", "dissolved_oxygen", default=1.162)
     raw_sal = _extract_raw_sensor_value(reading, "raw_salinity", "salinity", default=0.852)
     raw_ph = _extract_raw_sensor_value(reading, "raw_ph", "ph", default=1.605)
-    raw_mix = _extract_raw_sensor_value(reading, "raw_mixing_temperature", "mixing_temperature", default=26.0, reject_85=True)
+    if "raw_room_temperature" in reading or "room_temperature" in reading:
+        raw_mix = _extract_raw_sensor_value(reading, "raw_room_temperature", "room_temperature", default=26.0, reject_85=True)
+    else:
+        raw_mix = _extract_raw_sensor_value(reading, "raw_mixing_temperature", "mixing_temperature", default=26.0, reject_85=True)
     raw_heating = _extract_raw_sensor_value(reading, "raw_heating_tank_temperature", "heating_tank_temperature", default=None, reject_85=True)
     timestamp = reading.get("timestamp") or datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -577,6 +589,7 @@ def create_sensor_reading(reading):
         "dissolved_oxygen": cal_do is not None,
         "salinity": cal_sal is not None,
         "ph": cal_ph is not None,
+        "room_temperature": cal_mix is not None,
         "mixing_temperature": cal_mix is not None,
         "heating_tank_temperature": cal_heating is not None,
     })
@@ -588,6 +601,7 @@ def create_sensor_reading(reading):
         "dissolved_oxygen": cal_do,
         "salinity": cal_sal,
         "ph": cal_ph,
+        "room_temperature": cal_mix,
         "mixing_temperature": cal_mix,
         "heating_tank_temperature": cal_heating,
         "sensor_status": sensor_status,
@@ -597,6 +611,7 @@ def create_sensor_reading(reading):
         "raw_dissolved_oxygen": raw_do,
         "raw_salinity": raw_sal,
         "raw_ph": raw_ph,
+        "raw_room_temperature": raw_mix,
         "raw_mixing_temperature": raw_mix,
         "raw_heating_tank_temperature": raw_heating,
         "raw": {
@@ -604,6 +619,7 @@ def create_sensor_reading(reading):
             "dissolved_oxygen": raw_do,
             "salinity": raw_sal,
             "ph": raw_ph,
+            "room_temperature": raw_mix,
             "mixing_temperature": raw_mix,
             "heating_tank_temperature": raw_heating,
         },
@@ -869,19 +885,18 @@ def get_yesterday_or_last_day():
 # ---------------------------------------------------------------------------
 
 def get_control_settings():
+    ensure_default_thresholds()
     db = get_db()
     rows = db.execute(
         """
         SELECT metric, min_value FROM thresholds 
-        WHERE metric IN ('temperature', 'heating_tank_temperature', 'dissolved_oxygen', 'led_intensity')
+        WHERE metric IN ('temperature', 'dissolved_oxygen', 'led_intensity')
         """
     ).fetchall()
     res = {}
     for row in rows:
         if row["metric"] == "temperature":
             res["temperature_setpoint"] = row["min_value"]
-        elif row["metric"] == "heating_tank_temperature":
-            res["heating_tank_setpoint"] = row["min_value"]
         elif row["metric"] == "dissolved_oxygen":
             res["dissolved_oxygen_setpoint"] = row["min_value"]
         elif row["metric"] == "led_intensity":
@@ -890,25 +905,25 @@ def get_control_settings():
 
 
 def update_control_settings(updates):
+    ensure_default_thresholds()
     db = get_db()
     for metric, value in updates.items():
         if metric == "temperature_setpoint":
             db.execute(
-                "UPDATE thresholds SET min_value = ?, max_value = ? WHERE metric = 'temperature'",
-                (float(value), float(value)),
-            )
-        elif metric == "heating_tank_setpoint":
-            db.execute(
                 """
                 INSERT INTO thresholds (metric, min_value, max_value)
-                VALUES ('heating_tank_temperature', ?, ?)
+                VALUES ('temperature', ?, ?)
                 ON CONFLICT(metric) DO UPDATE SET min_value = excluded.min_value, max_value = excluded.max_value
                 """,
                 (float(value), float(value)),
             )
         elif metric == "dissolved_oxygen_setpoint":
             db.execute(
-                "UPDATE thresholds SET min_value = ?, max_value = ? WHERE metric = 'dissolved_oxygen'",
+                """
+                INSERT INTO thresholds (metric, min_value, max_value)
+                VALUES ('dissolved_oxygen', ?, ?)
+                ON CONFLICT(metric) DO UPDATE SET min_value = excluded.min_value, max_value = excluded.max_value
+                """,
                 (float(value), float(value)),
             )
         elif metric == "led_intensity":
@@ -929,12 +944,9 @@ def init_system_controls():
     ensure_default_thresholds()
     ensure_default_calibrations(db)
 
-    ht_row = db.execute("SELECT 1 FROM thresholds WHERE metric = 'heating_tank_temperature'").fetchone()
-    if not ht_row:
-        db.execute(
-            "INSERT INTO thresholds (metric, min_value, max_value) VALUES ('heating_tank_temperature', 40.0, 40.0)"
-        )
-        db.commit()
+    # Remove legacy heating_tank_temperature threshold row if present
+    db.execute("DELETE FROM thresholds WHERE metric = 'heating_tank_temperature'")
+    db.commit()
 
     row = db.execute("SELECT 1 FROM thresholds WHERE metric = 'led_intensity'").fetchone()
     if row:

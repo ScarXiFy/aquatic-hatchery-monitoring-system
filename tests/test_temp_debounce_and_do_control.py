@@ -333,202 +333,80 @@ class TestTempDebounceAndDoControl(unittest.TestCase):
         self.assertFalse(piUtils.coolingSystemActive)
         self.assertEqual(piUtils.last_temp_system, "heating")
 
-    def test_stable_reading_shuts_off_active_system_and_resets_counters(self):
+    def test_cooling_mode_switches_to_heating_valve_at_minus_half_degree(self):
         """
-        Once temperature stabilizes within tolerance band, active systems turn OFF
-        and counters reset.
+        When cooling is active, cooling valve stays open until -0.5 from setpoint is reached,
+        then switches continuously to the heating valve (with heater OFF).
         """
-        # Trigger cooling with 3 readings
         for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=27.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.0)
+            piUtils.applyTemperatureControl(temperature=27.0, setpoint=26.0, tolerance=0.5, room_temp=28.0)
         self.assertTrue(piUtils.coolingSystemActive)
+        self.assertEqual(piUtils.coolingValvePosition, 100)
+        self.assertEqual(piUtils.heatingValvePosition, 0)
 
-        # 1 reading in stable band shuts off cooling
-        piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.0)
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertEqual(piUtils._temp_consecutive_high, 0)
-        self.assertEqual(piUtils._temp_consecutive_low, 0)
-        self.assertFalse(piUtils._heating_disabled_by_mixing)
-        self.assertFalse(piUtils._cooling_disabled_by_mixing)
+        # At 26.0C (above 25.5C) -> cooling valve remains open
+        piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, tolerance=0.5, room_temp=28.0)
+        self.assertEqual(piUtils.coolingValvePosition, 100)
+        self.assertEqual(piUtils.heatingValvePosition, 0)
+
+        # At 25.5C (setpoint - 0.5) -> switches to heating valve 100% continuously
+        piUtils.applyTemperatureControl(temperature=25.5, setpoint=26.0, tolerance=0.5, room_temp=28.0)
+        self.assertEqual(piUtils.heatingValvePosition, 100)
+        self.assertEqual(piUtils.coolingValvePosition, 0)
+        self.assertFalse(piUtils.heaterActive)
 
     # -------------------------------------------------------------------------
-    # 4. MIXING TANK TEMPERATURE CONTROL TESTS (1.0°C DEVIATION)
+    # 4. ROOM TEMP SENSOR DEBOUNCING TESTS (+-0.5C FOR 3 CONSECUTIVE READINGS)
     # -------------------------------------------------------------------------
-    def test_heating_mixing_tank_overtemp_disables_heating_while_valve_remains_open(self):
+    def test_room_temp_colder_3_readings_activates_heating_mode_and_switches_at_setpoint(self):
         """
-        When heating is enabled, if mixing tank reaches >= setpoint + 1.0 C,
-        it must wait for 3 consecutive readings before disabling heating.
-        The heating valve must remain OPEN and mixer must remain ON while heating is disabled.
+        Room temp sensor detecting room colder than setpoint by >= 0.5C for 3 consecutive readings
+        activates heating mode and opens heating valve when main tank is not yet met.
         """
-        # Trigger heating mode (setpoint = 26.0, threshold = 25.5, mixing limit = 27.0)
+        # Reading 1 & 2: room = 24.0C (<= 25.5C) -> debounced
+        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, room_temp=24.0)
+        self.assertIsNone(piUtils._active_thermal_system)
+        self.assertEqual(piUtils._room_consecutive_cold, 1)
+
+        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, room_temp=24.0)
+        self.assertIsNone(piUtils._active_thermal_system)
+        self.assertEqual(piUtils._room_consecutive_cold, 2)
+
+        # Fluctuation back into neutral room band resets counter
+        piUtils.applyTemperatureControl(temperature=25.8, setpoint=26.0, tolerance=0.5, room_temp=26.0)
+        self.assertIsNone(piUtils._active_thermal_system)
+        self.assertEqual(piUtils._room_consecutive_cold, 0)
+
+        # 3 consecutive cold room readings -> Heating mode active, heating valve OPEN (100%)
         for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.0)
+            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, room_temp=24.0)
+        self.assertEqual(piUtils._active_thermal_system, "heating")
         self.assertTrue(piUtils.heatingSystemActive)
         self.assertTrue(piUtils.heatingValveOpen)
+        self.assertFalse(piUtils.coolingValveOpen)
         self.assertTrue(piUtils.mixerActive)
 
-        # Over-temp reading 1: mixing tank = 27.0 C (>= 27.0 C) -> heating still active (1/3)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.0)
-        self.assertTrue(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_heat_disable, 1)
-
-        # Over-temp reading 2: mixing tank = 27.2 C -> heating still active (2/3)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.2)
-        self.assertTrue(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_heat_disable, 2)
-
-        # Fluctuation below 27.0 C (26.5 C) -> resets over-temp counter
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.5)
-        self.assertTrue(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_heat_disable, 0)
-
-        # 3 continuous over-temp readings: 27.1, 27.3, 27.0
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.1)
-        self.assertTrue(piUtils.heatingSystemActive)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.3)
-        self.assertTrue(piUtils.heatingSystemActive)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.0)
-
-        # On the 3rd continuous reading, heating system is DISABLED, but heating valve remains OPEN and mixer remains ON
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertTrue(piUtils.mixerActive)
-        self.assertTrue(piUtils._heating_disabled_by_mixing)
-
-    def test_heating_mixing_tank_recovery_reenables_heating(self):
+    def test_room_temp_warmer_3_readings_switches_from_heating_to_cooling_mode(self):
         """
-        When heating is disabled due to mixing tank over-temp, it must wait for
-        3 consecutive readings below setpoint + 1.0 C before re-enabling heating.
+        When heating mode is active and room temp becomes warmer (>= setpoint + 0.5C)
+        for 3 consecutive readings, switches to cooling mode and disables immersion heater.
         """
-        # Trigger heating mode and then disable it with 3 over-temp readings (mixing limit = 27.0 C)
         for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.0)
-        for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.2)
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertTrue(piUtils._heating_disabled_by_mixing)
+            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, room_temp=23.0)
+        self.assertEqual(piUtils._active_thermal_system, "heating")
 
-        # Recovery reading 1: mixing tank = 26.8 C (< 27.0 C) -> heating still disabled (1/3)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.8)
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_heat_enable, 1)
+        # 2 warm room readings -> still in heating mode
+        for _ in range(2):
+            piUtils.applyTemperatureControl(temperature=27.0, setpoint=26.0, tolerance=0.5, room_temp=28.0)
+            self.assertEqual(piUtils._active_thermal_system, "heating")
 
-        # Recovery reading 2: mixing tank = 26.7 C -> heating still disabled (2/3)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.7)
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_heat_enable, 2)
-
-        # Fluctuation back above limit (27.1 C) -> resets recovery counter
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.1)
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_heat_enable, 0)
-
-        # 3 continuous recovery readings: 26.5, 26.6, 26.4
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.5)
-        self.assertFalse(piUtils.heatingSystemActive)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.6)
-        self.assertFalse(piUtils.heatingSystemActive)
-        piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.4)
-
-        # On the 3rd continuous reading, heating system is RE-ENABLED
-        self.assertTrue(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertFalse(piUtils._heating_disabled_by_mixing)
-
-    def test_cooling_mixing_tank_undertemp_disables_cooling_while_valve_remains_open(self):
-        """
-        When cooling is enabled, if mixing tank reaches <= setpoint - 1.0 C,
-        it must wait for 3 consecutive readings before disabling cooling.
-        The cooling valve must remain OPEN and mixer remains ON while cooling is disabled.
-        """
-        # Trigger cooling mode (setpoint = 26.0, threshold = 26.5, mixing limit = 25.0)
-        for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.0)
+        # 3rd warm room reading -> switches to cooling mode, cooling valve OPEN (100%)
+        piUtils.applyTemperatureControl(temperature=27.0, setpoint=26.0, tolerance=0.5, room_temp=28.0)
+        self.assertEqual(piUtils._active_thermal_system, "cooling")
         self.assertTrue(piUtils.coolingSystemActive)
         self.assertTrue(piUtils.coolingValveOpen)
-        self.assertTrue(piUtils.mixerActive)
-
-        # Under-temp reading 1: mixing tank = 25.0 C (<= 25.0 C) -> cooling still active (1/3)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.0)
-        self.assertTrue(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_cool_disable, 1)
-
-        # Under-temp reading 2: mixing tank = 24.8 C -> cooling still active (2/3)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=24.8)
-        self.assertTrue(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_cool_disable, 2)
-
-        # Fluctuation above 25.0 C (25.5 C) -> resets under-temp counter
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.5)
-        self.assertTrue(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_cool_disable, 0)
-
-        # 3 continuous under-temp readings: 24.9, 24.7, 25.0
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=24.9)
-        self.assertTrue(piUtils.coolingSystemActive)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=24.7)
-        self.assertTrue(piUtils.coolingSystemActive)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.0)
-
-        # On the 3rd continuous reading, cooling system is DISABLED, but cooling valve remains OPEN and mixer remains ON
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertTrue(piUtils.mixerActive)
-        self.assertTrue(piUtils._cooling_disabled_by_mixing)
-
-    def test_cooling_mixing_tank_recovery_reenables_cooling(self):
-        """
-        When cooling is disabled due to mixing tank under-temp, it must wait for
-        3 consecutive readings above setpoint - 1.0 C before re-enabling cooling.
-        """
-        # Trigger cooling mode and disable it with 3 under-temp readings (mixing limit = 25.0 C)
-        for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.0)
-        for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=24.5)
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertTrue(piUtils._cooling_disabled_by_mixing)
-
-        # Recovery reading 1: mixing tank = 25.2 C (> 25.0 C) -> cooling still disabled (1/3)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.2)
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_cool_enable, 1)
-
-        # Recovery reading 2: mixing tank = 25.4 C -> cooling still disabled (2/3)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.4)
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_cool_enable, 2)
-
-        # Fluctuation back below limit (24.8 C) -> resets recovery counter
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=24.8)
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertEqual(piUtils._mix_consecutive_cool_enable, 0)
-
-        # 3 continuous recovery readings: 25.3, 25.5, 25.6
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.3)
-        self.assertFalse(piUtils.coolingSystemActive)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.5)
-        self.assertFalse(piUtils.coolingSystemActive)
-        piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.6)
-
-        # On the 3rd continuous reading, cooling system is RE-ENABLED
-        self.assertTrue(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertFalse(piUtils._cooling_disabled_by_mixing)
+        self.assertFalse(piUtils.heatingValveOpen)
+        self.assertFalse(piUtils.heaterActive)
 
 
 if __name__ == "__main__":

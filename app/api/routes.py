@@ -51,7 +51,6 @@ SETPOINT_ADJUSTING_OPTIMAL_STREAK = {
 
 ADJUSTING_WARNING_LIMITS = (
     ("temperature", "temperature_setpoint", 1.0),
-    ("heating_tank_temperature", "heating_tank_setpoint", 2.0),
     ("dissolved_oxygen", "dissolved_oxygen_setpoint", 0.5),
 )
 
@@ -59,24 +58,22 @@ ADJUSTING_WARNING_LIMITS = (
 def _is_within_adjusting_band(metric, val, target, warning_limit):
     """
     Check whether a reading has reached the target band where Adjusting clears:
-    - heating_tank_temperature: within the 2.0C threshold (inclusive, |val - target| <= 2.0)
     - temperature: strictly within 1.0C (|val - target| < 1.0)
     - dissolved_oxygen: strictly within 0.5 mg/L (|val - target| < 0.5)
     """
     diff = round(abs(float(val) - float(target)), 4)
-    if metric == "heating_tank_temperature":
-        return diff <= float(warning_limit)
     return diff < float(warning_limit)
 
 
 def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
     """
     Re-initialize SETPOINT_ADJUSTING flags when initial startup begins (after
-    exiting startup maintenance). Any parameter whose current reading is already
-    within its optimal/ready band (< 1.0°C for temperature, <= 2.0°C for heating
-    tank temperature, < 0.5 mg/L for dissolved oxygen) — or heating tank
-    temperature already greater than its setpoint at startup — starts as not
-    adjusting so server and gauges stay in sync.
+    exiting startup maintenance).
+    - temperature / dissolved_oxygen: starts as not adjusting if already within
+      optimal band (< 1.0C for temperature, < 0.5 mg/L for DO).
+    - heating_tank_temperature: adjusting period during initial launch is ONLY
+      active if initial settings require the heating system to be activated AND
+      heating tank temperature is still below min(38C, main_temp_setpoint + 6C).
     """
     if now_ms is None:
         now_ms = int(time.time() * 1000)
@@ -91,12 +88,35 @@ def reset_adjusting_state_for_startup(reading=None, targets=None, now_ms=None):
                 num_val = float(val)
                 num_target = float(target)
                 is_optimal = _is_within_adjusting_band(metric, num_val, num_target, warning_limit)
-                if metric == "heating_tank_temperature" and num_val > num_target:
-                    is_optimal = True
             except (TypeError, ValueError):
                 is_optimal = False
         SETPOINT_ADJUSTING[metric] = not is_optimal
         IS_SYSTEM_START[metric] = not is_optimal
+
+    # Heating tank adjusting at initial launch is ONLY necessary if initial settings require heating
+    SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
+    SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+    ht_needs_adjust = bool(piUtils._heating_tank_adjusting)
+    if reading is not None and targets is not None and targets.get("temperature_setpoint") is not None:
+        try:
+            main_sp = float(targets["temperature_setpoint"])
+            main_temp = reading.get("temperature")
+            room_temp = reading.get("room_temperature")
+            if room_temp is None:
+                room_temp = reading.get("mixing_temperature")
+            ht_temp = reading.get("heating_tank_temperature")
+            needs_heating = piUtils.requires_heating_system_for_settings(main_temp, main_sp, room_temp)
+            ht_target = piUtils.get_heating_tank_target_temp(main_sp)
+            if not needs_heating:
+                ht_needs_adjust = False
+            elif not piUtils._is_invalid_temp_reading(ht_temp) and round(float(ht_temp), 4) >= ht_target:
+                ht_needs_adjust = False
+            else:
+                ht_needs_adjust = True
+        except (TypeError, ValueError):
+            pass
+    SETPOINT_ADJUSTING["heating_tank_temperature"] = ht_needs_adjust
+    IS_SYSTEM_START["heating_tank_temperature"] = ht_needs_adjust
 
 
 def update_adjusting_state_for_reading(
@@ -106,19 +126,17 @@ def update_adjusting_state_for_reading(
 ):
     """
     Updates server-side SETPOINT_ADJUSTING flags once consecutive sensor readings
-    reach within the accepted optimal/ready band of its setpoint (< 1.0°C for
-    temperature, <= 2.0°C for heating tank temperature, < 0.5 mg/L for dissolved
-    oxygen), or once initial startup marks the parameter ready (only while
-    IS_SYSTEM_START[metric] is still True so user setpoint changes during startup
-    are never clobbered).
+    reach within the accepted optimal/ready band of its setpoint (< 1.0C for
+    temperature, < 0.5 mg/L for dissolved oxygen), or for heating_tank_temperature
+    once heating is not required or heating tank reaches >= min(38C, main_setpoint + 6C)
+    for consecutive_required readings.
 
     Skipped while maintenance mode is active so manual testing/flushing cannot
     prematurely clear an active adjusting state.
 
     Never flips SETPOINT_ADJUSTING[metric] back from False to True on sensor ticks
     so a parameter that already reached its optimal range and later drifted into
-    Warning/Critical stays Warning/Critical across page navigations (e.g. Home ->
-    View Graphs -> Home).
+    Warning/Critical stays Warning/Critical across page navigations.
     """
     if piUtils.is_maintenance_mode():
         return
@@ -151,15 +169,6 @@ def update_adjusting_state_for_reading(
         try:
             num_val = float(val)
             num_target = float(target)
-            if (
-                metric == "heating_tank_temperature"
-                and IS_SYSTEM_START.get(metric)
-                and num_val > num_target
-            ):
-                SETPOINT_ADJUSTING[metric] = False
-                IS_SYSTEM_START[metric] = False
-                SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = 0
-                continue
             if _is_within_adjusting_band(metric, num_val, num_target, warning_limit):
                 SETPOINT_ADJUSTING_OPTIMAL_STREAK[metric] = (
                     SETPOINT_ADJUSTING_OPTIMAL_STREAK.get(metric, 0) + 1
@@ -173,6 +182,42 @@ def update_adjusting_state_for_reading(
         except (TypeError, ValueError):
             pass
 
+    # Heating tank adjusting clears immediately if heating system is not required,
+    # or after `required_count` consecutive readings at/above min(38C, main_temp_setpoint + 6C).
+    if SETPOINT_ADJUSTING.get("heating_tank_temperature"):
+        main_sp = targets.get("temperature_setpoint")
+        if main_sp is not None:
+            try:
+                num_main_sp = float(main_sp)
+                main_temp = reading.get("temperature")
+                room_temp = reading.get("room_temperature")
+                if room_temp is None:
+                    room_temp = reading.get("mixing_temperature")
+                if IS_SYSTEM_START.get("heating_tank_temperature") and not piUtils.requires_heating_system_for_settings(
+                    main_temp, num_main_sp, room_temp
+                ):
+                    SETPOINT_ADJUSTING["heating_tank_temperature"] = False
+                    IS_SYSTEM_START["heating_tank_temperature"] = False
+                    SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+                else:
+                    ht_val = reading.get("heating_tank_temperature")
+                    ht_target = piUtils.get_heating_tank_target_temp(num_main_sp)
+                    if ht_val is not None and not piUtils._is_invalid_temp_reading(ht_val):
+                        if round(float(ht_val), 4) >= ht_target:
+                            SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = (
+                                SETPOINT_ADJUSTING_OPTIMAL_STREAK.get("heating_tank_temperature", 0) + 1
+                            )
+                            if SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] >= required_count:
+                                SETPOINT_ADJUSTING["heating_tank_temperature"] = False
+                                IS_SYSTEM_START["heating_tank_temperature"] = False
+                                SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+                        else:
+                            SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+            except (TypeError, ValueError):
+                pass
+    else:
+        SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
+
 CONTROL_STATE = {
     "valves": {
         "source": False,
@@ -181,7 +226,6 @@ CONTROL_STATE = {
     },
     "sliders": {
         "temperature_setpoint": 26,
-        "heating_tank_setpoint": 40,
         "dissolved_oxygen_setpoint": 7.2,
         "led_intensity": 1000,
     },
@@ -296,20 +340,11 @@ def set_valve(name):
     return ("", 204)
 
 
-HEATING_TANK_MIN_SETPOINT = 27.0
-HEATING_TANK_MAX_SETPOINT = 40.0
-
-
-def _min_valid_heating_tank_setpoint(main_temp_setpoint: float) -> float:
-    return min(HEATING_TANK_MAX_SETPOINT, max(HEATING_TANK_MIN_SETPOINT, float(main_temp_setpoint) + 1.0))
-
-
 @api_bp.get("/controls")
 def get_controls():
     db_sliders = get_control_settings()
     defaults = {
         "temperature_setpoint": 26.0,
-        "heating_tank_setpoint": 40.0,
         "dissolved_oxygen_setpoint": 7.2,
         "led_intensity": 1000.0,
     }
@@ -318,13 +353,6 @@ def get_controls():
         if key not in db_sliders:
             db_sliders[key] = default
             updated = True
-
-    min_ht = _min_valid_heating_tank_setpoint(db_sliders["temperature_setpoint"])
-    cur_ht = float(db_sliders["heating_tank_setpoint"])
-    clamped_ht = max(min_ht, min(HEATING_TANK_MAX_SETPOINT, cur_ht))
-    if clamped_ht != cur_ht:
-        db_sliders["heating_tank_setpoint"] = clamped_ht
-        updated = True
 
     if updated:
         db_sliders = update_control_settings(db_sliders)
@@ -346,31 +374,9 @@ def set_sliders():
     updates = {}
     now_ms = int(time.time() * 1000)
     prev_sliders = get_control_settings()
-    for key in ["temperature_setpoint", "heating_tank_setpoint", "dissolved_oxygen_setpoint", "led_intensity"]:
+    for key in ["temperature_setpoint", "dissolved_oxygen_setpoint", "led_intensity"]:
         if key in payload:
             updates[key] = float(payload[key])
-
-    effective_main_temp = float(
-        updates.get("temperature_setpoint", prev_sliders.get("temperature_setpoint", 26.0))
-    )
-
-    if "heating_tank_setpoint" in updates:
-        ht_val = updates["heating_tank_setpoint"]
-        if ht_val < HEATING_TANK_MIN_SETPOINT or ht_val > HEATING_TANK_MAX_SETPOINT:
-            return jsonify({
-                "error": f"heating_tank_setpoint must be between {int(HEATING_TANK_MIN_SETPOINT)} and {int(HEATING_TANK_MAX_SETPOINT)}"
-            }), 400
-        if ht_val <= effective_main_temp:
-            return jsonify({
-                "error": "heating_tank_setpoint must be higher than temperature_setpoint"
-            }), 400
-    elif "temperature_setpoint" in updates:
-        # If main tank setpoint was raised to/above the stored heating tank setpoint,
-        # automatically raise heating_tank_setpoint so it remains strictly higher.
-        prev_ht = float(prev_sliders.get("heating_tank_setpoint", HEATING_TANK_MAX_SETPOINT))
-        min_ht = _min_valid_heating_tank_setpoint(effective_main_temp)
-        if prev_ht < min_ht or prev_ht > HEATING_TANK_MAX_SETPOINT:
-            updates["heating_tank_setpoint"] = max(min_ht, min(HEATING_TANK_MAX_SETPOINT, prev_ht))
 
     latest_reading = get_latest_reading()
     if "temperature_setpoint" in updates:
@@ -385,21 +391,6 @@ def set_sliders():
                 )
             else:
                 SETPOINT_ADJUSTING["temperature"] = True
-    if "heating_tank_setpoint" in updates:
-        prev_ht = prev_sliders.get("heating_tank_setpoint")
-        if prev_ht is None or float(prev_ht) != updates["heating_tank_setpoint"]:
-            SETPOINT_UPDATED_AT["heating_tank_temperature"] = now_ms
-            IS_SYSTEM_START["heating_tank_temperature"] = False
-            SETPOINT_ADJUSTING_OPTIMAL_STREAK["heating_tank_temperature"] = 0
-            if latest_reading and latest_reading.get("heating_tank_temperature") is not None:
-                SETPOINT_ADJUSTING["heating_tank_temperature"] = not _is_within_adjusting_band(
-                    "heating_tank_temperature",
-                    latest_reading["heating_tank_temperature"],
-                    updates["heating_tank_setpoint"],
-                    2.0,
-                )
-            else:
-                SETPOINT_ADJUSTING["heating_tank_temperature"] = True
     if "dissolved_oxygen_setpoint" in updates:
         prev_do = prev_sliders.get("dissolved_oxygen_setpoint")
         if prev_do is None or float(prev_do) != updates["dissolved_oxygen_setpoint"]:
@@ -421,14 +412,6 @@ def set_sliders():
             prev_temp = prev_sliders.get("temperature_setpoint")
             if prev_temp is None or float(prev_temp) != updates["temperature_setpoint"]:
                 piUtils.set_main_temp_setpoint(updates["temperature_setpoint"])
-        if "heating_tank_setpoint" in updates:
-            prev_ht = prev_sliders.get("heating_tank_setpoint")
-            if (
-                prev_ht is None
-                or float(prev_ht) != updates["heating_tank_setpoint"]
-                or set(updates.keys()) == {"heating_tank_setpoint"}
-            ):
-                piUtils.set_heating_tank_setpoint(updates["heating_tank_setpoint"])
     else:
         db_sliders = get_control_settings()
         
@@ -685,7 +668,7 @@ def set_maintenance_component_route():
                 raw_val = payload[key]
                 break
         if raw_val is None or isinstance(raw_val, bool):
-            return jsonify({"error": f"{comp_name} position must be one of 0, 90, 100"}), 400
+            return jsonify({"error": f"{comp_name} position must be one of 0, 100"}), 400
         desired = raw_val
     else:
         if "state" in payload:

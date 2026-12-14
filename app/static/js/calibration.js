@@ -2,7 +2,7 @@
  * Sensor Calibration Module
  * 
  * Manages UI interactions for sensor calibration modal:
- * - 5 Supported Sensors: pH, Dissolved Oxygen, Salinity/EC, Main Tank Temperature, Mixing Tank Temperature
+ * - 6 Supported Sensors: pH, Dissolved Oxygen, Salinity/EC, Main Tank Temperature, Room Temperature, Heating Tank Temperature
  * - Dynamically adapts between Analog sensors (voltage reading in V) and Temperature sensors (reading in °C)
  * - Multi-point reference instrument calibration with linear regression & single-point offset calculation
  * - Dynamic addition/removal of calibration reference points with internal table scrollbar
@@ -113,11 +113,11 @@
     },
     mixing_temp: {
       key: "mixing_temp",
-      name: "Mixing Tank Temperature Sensor",
+      name: "Room Temperature Sensor",
       type: "temp",
       unit: "°C",
       inputUnit: "°C",
-      channelLabel: "DS18B20 1-Wire (Mixing Tank)",
+      channelLabel: "DS18B20 1-Wire (Room Temp)",
       actualLabel: "Actual Temperature Reading",
       refLabel: "Reference Thermometer Reading (°C)",
       actualColTitle: "Sensor Temperature (°C)",
@@ -1049,12 +1049,14 @@
       // Prefer exact raw sensor readings sent from backend (raw voltages / temps)
       if (r.raw) {
         if (sensorKey === "temp" && r.raw.temperature !== undefined && r.raw.temperature !== null) return Number(r.raw.temperature);
+        if (sensorKey === "mixing_temp" && r.raw.room_temperature !== undefined && r.raw.room_temperature !== null) return Number(r.raw.room_temperature);
         if (sensorKey === "mixing_temp" && r.raw.mixing_temperature !== undefined && r.raw.mixing_temperature !== null) return Number(r.raw.mixing_temperature);
         if (sensorKey === "heating_temp" && r.raw.heating_tank_temperature !== undefined && r.raw.heating_tank_temperature !== null) return Number(r.raw.heating_tank_temperature);
         if (sensorKey === "ph" && r.raw.ph !== undefined && r.raw.ph !== null) return Number(r.raw.ph);
         if (sensorKey === "do" && r.raw.dissolved_oxygen !== undefined && r.raw.dissolved_oxygen !== null) return Number(r.raw.dissolved_oxygen);
       }
       if (sensorKey === "temp" && r.raw_temperature !== undefined && r.raw_temperature !== null) return Number(r.raw_temperature);
+      if (sensorKey === "mixing_temp" && r.raw_room_temperature !== undefined && r.raw_room_temperature !== null) return Number(r.raw_room_temperature);
       if (sensorKey === "mixing_temp" && r.raw_mixing_temperature !== undefined && r.raw_mixing_temperature !== null) return Number(r.raw_mixing_temperature);
       if (sensorKey === "heating_temp" && r.raw_heating_tank_temperature !== undefined && r.raw_heating_tank_temperature !== null) return Number(r.raw_heating_tank_temperature);
       if (sensorKey === "ph" && r.raw_ph !== undefined && r.raw_ph !== null) return Number(r.raw_ph);
@@ -1065,7 +1067,7 @@
         return Number(r.temperature);
       }
       if (sensorKey === "mixing_temp") {
-        return Number(r.mixing_temperature || r.temperature || 26.0);
+        return Number(r.room_temperature || r.mixing_temperature || r.temperature || 26.0);
       }
       if (sensorKey === "heating_temp" && r.heating_tank_temperature !== undefined && r.heating_tank_temperature !== null) {
         return Number(r.heating_tank_temperature);

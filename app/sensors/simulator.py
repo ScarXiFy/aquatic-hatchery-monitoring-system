@@ -13,9 +13,11 @@ from app.api.piUtils import (
     applyHeatingTankControl,
     applyDissolvedOxygenControl,
     run_automated_control_cycle,
+    get_heating_tank_target_temp,
     is_maintenance_mode,
     get_thermal_indicator_state,
     read_temp_sensor,
+    read_room_temp_sensor,
     read_secondary_temp_sensor,
     read_heating_tank_temp_sensor,
     isRpiPresent,
@@ -43,10 +45,7 @@ def generate_sensor_reading():
     except (TypeError, ValueError):
         target_temp = 26.0
 
-    try:
-        target_heating_tank_temp = float(targets.get("heating_tank_setpoint", 40.0))
-    except (TypeError, ValueError):
-        target_heating_tank_temp = 40.0
+    target_heating_tank_temp = get_heating_tank_target_temp(target_temp)
 
     try:
         target_do = float(targets.get("dissolved_oxygen_setpoint", 7.2))
@@ -94,17 +93,17 @@ def generate_sensor_reading():
         current_temp += random.uniform(-0.05, 0.05)
         raw_temp = round(current_temp, 2)
 
-    # 2. Secondary/Mixing Tank Temperature (Digital DS18B20, raw value in °C)
-    secondary_temp = read_secondary_temp_sensor()
-    if secondary_temp is not None:
-        if not _is_valid_number(secondary_temp) or abs(float(secondary_temp) - 85.0) < 0.01:
-            raw_mixing_temp = None
+    # 2. Room Temperature (formerly Mixing Tank DS18B20, raw value in °C)
+    room_sensor_temp = read_room_temp_sensor()
+    if room_sensor_temp is not None:
+        if not _is_valid_number(room_sensor_temp) or abs(float(room_sensor_temp) - 85.0) < 0.01:
+            raw_room_temp = None
         else:
-            raw_mixing_temp = float(secondary_temp)
+            raw_room_temp = float(room_sensor_temp)
     elif isRpiPresent:
-        raw_mixing_temp = None
+        raw_room_temp = None
     else:
-        raw_mixing_temp = round(26.0 + random.uniform(-0.08, 0.08), 2)
+        raw_room_temp = round(26.0 + random.uniform(-0.08, 0.08), 2)
 
     # 2b. Heating Tank Temperature (Digital DS18B20, raw value in °C)
     heating_sensor_temp = read_heating_tank_temp_sensor()
@@ -247,7 +246,8 @@ def generate_sensor_reading():
         "dissolved_oxygen": raw_do,
         "salinity": raw_sal,
         "ph": raw_ph,
-        "mixing_temperature": raw_mixing_temp,
+        "room_temperature": raw_room_temp,
+        "mixing_temperature": raw_room_temp,
         "heating_tank_temperature": raw_heating_tank_temp,
         # Per-sensor detection status:
         "sensor_status": {
@@ -255,7 +255,8 @@ def generate_sensor_reading():
             "dissolved_oxygen": raw_do is not None,
             "salinity": raw_sal is not None,
             "ph": raw_ph is not None,
-            "mixing_temperature": raw_mixing_temp is not None,
+            "room_temperature": raw_room_temp is not None,
+            "mixing_temperature": raw_room_temp is not None,
             "heating_tank_temperature": raw_heating_tank_temp is not None,
         },
         # Explicit raw keys:
@@ -263,7 +264,8 @@ def generate_sensor_reading():
         "raw_dissolved_oxygen": raw_do,
         "raw_salinity": raw_sal,
         "raw_ph": raw_ph,
-        "raw_mixing_temperature": raw_mixing_temp,
+        "raw_room_temperature": raw_room_temp,
+        "raw_mixing_temperature": raw_room_temp,
         "raw_heating_tank_temperature": raw_heating_tank_temp,
     }
 
@@ -291,17 +293,18 @@ def start_sensor_simulator(socketio, app):
             reading["thermal_status"] = thermal_state
             socketio.emit("sensor_update", reading)
 
-            secondary_temp = reading.get("mixing_temperature")
-            if secondary_temp is None and not isRpiPresent:
-                secondary_temp = read_secondary_temp_sensor()
+            room_temp = reading.get("room_temperature")
+            if room_temp is None:
+                room_temp = reading.get("mixing_temperature")
+            if room_temp is None and not isRpiPresent:
+                room_temp = read_room_temp_sensor()
             # Automated controls & startup adjustment sequence only run in normal mode (paused during maintenance mode):
             if not is_maintenance_mode():
                 run_automated_control_cycle(
                     temperature=reading["temperature"],
                     temp_setpoint=targets.get("temperature_setpoint", 26.0),
-                    secondary_temp=secondary_temp,
+                    room_temp=room_temp,
                     heating_tank_temp=heating_tank_temp,
-                    heating_tank_setpoint=targets.get("heating_tank_setpoint", 40.0),
                     do_level=reading["dissolved_oxygen"],
                     do_setpoint=targets.get("dissolved_oxygen_setpoint", 7.2),
                 )

@@ -60,10 +60,10 @@ class TestTempCalibration(unittest.TestCase):
         self.assertEqual(logger_main.device_id, SENSOR_CONFIGS["main"]["default_device_id"])
         logger_main.close()
 
-        # Test Mixing Tank
+        # Test Room Temp Sensor (formerly Mixing Tank)
         logger_mix = TempCalibrationLogger(sensor_type="mixing", db_path=self.db_path, simulate=True)
         self.assertEqual(logger_mix.sensor_key, "mixing")
-        self.assertEqual(logger_mix.sensor_label, "Mixing Tank Sensor")
+        self.assertEqual(logger_mix.sensor_label, "Room Temp Sensor")
         self.assertEqual(logger_mix.device_id, SENSOR_CONFIGS["mixing"]["default_device_id"])
         logger_mix.close()
 

@@ -139,7 +139,7 @@ class TestCalibratedSensorReader(unittest.TestCase):
         val, t = reader.calculate_calibrated_value(28.15)
         self.assertEqual(val, 28.15)
         self.assertIsNone(t)
-        self.assertEqual(reader.meta["name"], "Mixing Tank Temperature (DS18B20)")
+        self.assertEqual(reader.meta["name"], "Room Temperature (DS18B20)")
         reader.close()
 
     @patch("app.services.temp_sensor.read_ds18b20")

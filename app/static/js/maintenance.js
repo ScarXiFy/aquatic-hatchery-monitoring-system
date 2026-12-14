@@ -121,7 +121,7 @@
       }
     });
 
-    // Update Heating & Cooling Valve panels (Fully Closed, Slow Flow, Fully Open)
+    // Update Heating & Cooling Valve panels (Fully Closed 0%, Fully Open 100%)
     PERCENT_VALVE_COMPONENTS.forEach((key) => {
       const rawVal = components[key];
       const valveVal =
@@ -136,8 +136,6 @@
       if (pill) {
         if (valveVal === 0) {
           pill.textContent = "Closed";
-        } else if (valveVal === 90) {
-          pill.textContent = "Slow";
         } else if (valveVal === 100) {
           pill.textContent = "Open";
         } else {

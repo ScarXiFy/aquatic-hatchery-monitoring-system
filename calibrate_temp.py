@@ -38,7 +38,7 @@ SENSOR_CONFIGS = {
     },
     "mixing": {
         "key": "mixing",
-        "label": "Mixing Tank Sensor",
+        "label": "Room Temp Sensor",
         "default_device_id": "28-000000b260f4",
     },
     "heating": {
@@ -402,7 +402,7 @@ def prompt_sensor_selection() -> str:
     status_mix = "[DETECTED ONLINE]" if mixing_detected else "[CONFIGURED]"
 
     print(f"  [1] Main Tank Sensor   ({SENSOR_CONFIGS['main']['default_device_id']}) {status_main}")
-    print(f"  [2] Mixing Tank Sensor ({SENSOR_CONFIGS['mixing']['default_device_id']}) {status_mix}")
+    print(f"  [2] Room Temp Sensor ({SENSOR_CONFIGS['mixing']['default_device_id']}) {status_mix}")
 
     # List any other 1-Wire sensors found on the bus
     other_devices = [

@@ -65,27 +65,27 @@ class TestWarningPersistenceAcrossNavigation(unittest.TestCase):
 
         targets = {
             "temperature_setpoint": 26.0,
-            "heating_tank_setpoint": 40.0,
             "dissolved_oxygen_setpoint": 7.2,
         }
 
-        # Step 1: Heating tank is still cold (30C), while main tank temp is optimal (26.2C, diff=0.2 < 1.0)
+        # Step 1: Room is colder (22.0C) so heating system IS required, heating tank is still cold (28.0C < 32.0C),
+        # while main tank temp is within 1.0C optimal gauge band (25.6C, < 26.0C setpoint so heating still needed)
         # and DO is optimal on the gauge (6.8 mg/L, diff=0.4 < 0.5, yet > 0.3 DO_TOLERANCE)
         # for 3 consecutive readings to clear adjusting.
         for _ in range(routes.ADJUSTING_CLEAR_CONSECUTIVE_REQUIRED):
             piUtils.run_automated_control_cycle(
-                temperature=26.2,
+                temperature=25.6,
                 temp_setpoint=26.0,
-                secondary_temp=26.2,
-                heating_tank_temp=30.0,
-                heating_tank_setpoint=40.0,
+                room_temp=22.0,
+                heating_tank_temp=28.0,
                 do_level=6.8,
                 do_setpoint=7.2,
             )
             routes.update_adjusting_state_for_reading(
                 {
-                    "temperature": 26.2,
-                    "heating_tank_temperature": 30.0,
+                    "temperature": 25.6,
+                    "room_temperature": 22.0,
+                    "heating_tank_temperature": 28.0,
                     "dissolved_oxygen": 6.8,
                 },
                 targets=targets,
@@ -100,21 +100,21 @@ class TestWarningPersistenceAcrossNavigation(unittest.TestCase):
         self.assertFalse(routes.SETPOINT_ADJUSTING["temperature"])
         self.assertFalse(routes.SETPOINT_ADJUSTING["dissolved_oxygen"])
 
-        # Step 2: Both temperature (27.3C, diff=1.3 >= 1.0) and DO (6.5 mg/L, diff=0.7 >= 0.5)
+        # Step 2: Both temperature (24.5C, diff=1.5 >= 1.0) and DO (6.5 mg/L, diff=0.7 >= 0.5)
         # drift into Warning while heating tank is STILL warming up.
         piUtils.run_automated_control_cycle(
-            temperature=27.3,
+            temperature=24.5,
             temp_setpoint=26.0,
-            secondary_temp=27.0,
-            heating_tank_temp=32.0,
-            heating_tank_setpoint=40.0,
+            room_temp=22.0,
+            heating_tank_temp=29.0,
             do_level=6.5,
             do_setpoint=7.2,
         )
         routes.update_adjusting_state_for_reading(
             {
-                "temperature": 27.3,
-                "heating_tank_temperature": 32.0,
+                "temperature": 24.5,
+                "room_temperature": 22.0,
+                "heating_tank_temperature": 29.0,
                 "dissolved_oxygen": 6.5,
             },
             targets=targets,
@@ -196,13 +196,13 @@ class TestWarningPersistenceAcrossNavigation(unittest.TestCase):
 
         sliders = {
             "temperature_setpoint": 26.0,
-            "heating_tank_setpoint": 40.0,
             "dissolved_oxygen_setpoint": 7.2,
             "led_intensity": 1000.0,
         }
         latest = {
-            "temperature": 26.1,             # optimal (< 1.0C)
-            "heating_tank_temperature": 28.0,  # out of range (>= 1.0C)
+            "temperature": 25.6,             # optimal (< 1.0C) but below setpoint 26.0C
+            "room_temperature": 22.0,        # room colder -> heating system required
+            "heating_tank_temperature": 28.0,  # below derived target 32.0C -> adjusting
             "dissolved_oxygen": 7.0,          # optimal (< 0.5 mg/L)
         }
 

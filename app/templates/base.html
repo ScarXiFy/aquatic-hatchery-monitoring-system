@@ -109,7 +109,7 @@
             <button type="button" class="btn-sensor-select" data-sensor="do" aria-label="Dissolved Oxygen Sensor" title="Calibrate Dissolved Oxygen Sensor">DO Sensor</button>
             <button type="button" class="btn-sensor-select" data-sensor="salinity" aria-label="Salinity / EC Sensor" title="Calibrate Salinity / EC Sensor">Salinity Sensor</button>
             <button type="button" class="btn-sensor-select" data-sensor="temp" aria-label="Water Temperature Sensor - Main Tank" title="Calibrate Water Temperature (Main Tank)">Main Temp</button>
-            <button type="button" class="btn-sensor-select" data-sensor="mixing_temp" aria-label="Mixing Tank Temperature Sensor" title="Calibrate Mixing Tank Temperature">Mixing Temp</button>
+            <button type="button" class="btn-sensor-select" data-sensor="mixing_temp" aria-label="Room Temperature Sensor" title="Calibrate Room Temperature">Room Temp</button>
             <button type="button" class="btn-sensor-select" data-sensor="heating_temp" aria-label="Heating Tank Temperature Sensor" title="Calibrate Heating Tank Temperature (DS18B20 28-0623c3671909)">Heating Temp</button>
           </div>
           <!-- Hidden select maintained for programmatic sync and fallback -->
@@ -118,7 +118,7 @@
             <option value="do">Dissolved Oxygen Sensor</option>
             <option value="salinity">Salinity / EC Sensor</option>
             <option value="temp">Water Temperature Sensor - Main Tank</option>
-            <option value="mixing_temp">Mixing Tank Temperature Sensor</option>
+            <option value="mixing_temp">Room Temperature Sensor</option>
             <option value="heating_temp">Heating Tank Temperature Sensor</option>
           </select>
         </div>
@@ -370,9 +370,6 @@
               <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="heating_valve" data-maint-valve-value="0" title="Fully closed (0%)" aria-pressed="true" disabled>
                 FC
               </button>
-              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="heating_valve" data-maint-valve-value="90" title="90% closed (small opening)" aria-pressed="false" disabled>
-                SF
-              </button>
               <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="heating_valve" data-maint-valve-value="100" title="Fully open (100%)" aria-pressed="false" disabled>
                 FO
               </button>
@@ -388,9 +385,6 @@
             <div class="maint-valve-btn-group" role="group" aria-label="Cooling tank valve position">
               <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="cooling_valve" data-maint-valve-value="0" title="Fully closed (0%)" aria-pressed="false" disabled>
                 FC
-              </button>
-              <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="cooling_valve" data-maint-valve-value="90" title="90% closed (small opening)" aria-pressed="false" disabled>
-                SF
               </button>
               <button type="button" class="maint-toggle-btn maint-valve-btn" data-maint-valve="cooling_valve" data-maint-valve-value="100" title="Fully open (100%)" aria-pressed="true" disabled>
                 FO

@@ -11,15 +11,15 @@ class TestGaugeSetpointOverlays(unittest.TestCase):
     def test_home_template_includes_setpoint_overlays_only_on_regulated_gauges(self):
         html = (ROOT / "app" / "templates" / "home.html").read_text()
 
-        for metric in ("temperature", "heating_tank_temperature", "dissolved_oxygen"):
+        for metric in ("temperature", "dissolved_oxygen"):
             self.assertIn(f'data-gauge-setpoint="{metric}"', html)
             self.assertIn(f'id="{metric}-setpoint-value"', html)
 
-        for metric in ("salinity", "ph"):
+        for metric in ("heating_tank_temperature", "salinity", "ph"):
             self.assertNotIn(f'data-gauge-setpoint="{metric}"', html)
             self.assertNotIn(f'id="{metric}-setpoint-value"', html)
 
-        self.assertEqual(html.count('class="gauge-setpoint-line"'), 3)
+        self.assertEqual(html.count('class="gauge-setpoint-line"'), 2)
 
     def test_dashboard_css_styles_orange_setpoint_line_and_label(self):
         css = (ROOT / "app" / "static" / "css" / "dashboard.css").read_text()
@@ -246,12 +246,10 @@ console.log(JSON.stringify({ initial, atSetpoint, afterRemote, afterSlider }));
 
         self.assertEqual(res["initial"]["temperature"]["label"], "26°C")
         self.assertEqual(res["initial"]["temperature"]["angle"], "90deg")
-        self.assertEqual(res["initial"]["heating_tank_temperature"]["label"], "40°C")
-        self.assertEqual(res["initial"]["heating_tank_temperature"]["angle"], "105deg")
         self.assertEqual(res["initial"]["dissolved_oxygen"]["label"], "7.2 mg/L")
         self.assertEqual(res["initial"]["dissolved_oxygen"]["angle"], "90deg")
 
-        for metric in ("temperature", "heating_tank_temperature", "dissolved_oxygen"):
+        for metric in ("temperature", "dissolved_oxygen"):
             self.assertEqual(
                 res["atSetpoint"][metric]["progress"],
                 res["atSetpoint"][metric]["angle"],
@@ -259,8 +257,6 @@ console.log(JSON.stringify({ initial, atSetpoint, afterRemote, afterSlider }));
 
         self.assertEqual(res["afterRemote"]["temperature"]["label"], "35°C")
         self.assertEqual(res["afterRemote"]["temperature"]["angle"], "105deg")
-        self.assertEqual(res["afterRemote"]["heating_tank_temperature"]["label"], "38°C")
-        self.assertEqual(res["afterRemote"]["heating_tank_temperature"]["angle"], "90deg")
         self.assertEqual(res["afterRemote"]["dissolved_oxygen"]["label"], "2.0 mg/L")
         self.assertEqual(res["afterRemote"]["dissolved_oxygen"]["angle"], "45deg")
 

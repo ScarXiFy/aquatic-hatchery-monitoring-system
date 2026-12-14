@@ -108,42 +108,49 @@ class TestMixerAndHeating(unittest.TestCase):
 
     def test_heater_sensor_based_activation_and_deactivation(self):
         """
-        Test sensor-based heater control (with 2.0C offset below setpoint to prevent thermal overshoot):
-        1. When heating tank sensor temp < setpoint - 2.0C (< 38.0C) for 3 consecutive readings, heater activates.
-        2. When heating tank sensor temp >= setpoint - 2.0C (>= 38.0C), heater deactivates immediately on 1st reading.
+        Test sensor-based heater control (+6C above main tank setpoint, capped at 38C hard cutoff):
+        1. When heating mode is active, heating valve is closed, and heating tank temp < min(38C, main_sp + 6C)
+           for 3 consecutive readings, heater activates.
+        2. When heating tank temp reaches >= min(38C, main_sp + 6C) (or >= 38C), heater deactivates immediately.
         """
-        piUtils.applyHeatingTankControl(heating_tank_temp=35.0, setpoint=40.0)
+        piUtils._active_thermal_system = "heating"
+        piUtils.setHeatingValvePosition(0)
+        # Main setpoint = 34.0C -> +6C = 40.0C, capped at 38.0C hard cutoff
+        piUtils.applyHeatingTankControl(heating_tank_temp=35.0, main_temp_setpoint=34.0)
         self.assertFalse(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(heating_tank_temp=35.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=35.0, main_temp_setpoint=34.0)
         self.assertFalse(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(heating_tank_temp=35.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=35.0, main_temp_setpoint=34.0)
         self.assertTrue(piUtils.heaterActive)
 
         # Still below 38.0C -> heater remains ON
-        piUtils.applyHeatingTankControl(heating_tank_temp=37.9, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=37.9, main_temp_setpoint=34.0)
         self.assertTrue(piUtils.heaterActive)
 
-        # Deactivation at >= 38.0C (2.0C below setpoint 40.0C) happens immediately on the 1st reading
-        piUtils.applyHeatingTankControl(heating_tank_temp=38.0, setpoint=40.0)
+        # Deactivation at >= 38.0C happens immediately on the 1st reading
+        piUtils.applyHeatingTankControl(heating_tank_temp=38.0, main_temp_setpoint=34.0)
         self.assertFalse(piUtils.heaterActive)
 
-        piUtils.applyHeatingTankControl(heating_tank_temp=42.5, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=40.5, main_temp_setpoint=34.0)
         self.assertFalse(piUtils.heaterActive)
 
     def test_heater_stays_off_when_heating_tank_sensor_unavailable(self):
         """Test that if heating tank sensor returns None, heater relay is safely turned OFF."""
+        piUtils._active_thermal_system = "heating"
+        piUtils.setHeatingValvePosition(0)
         for _ in range(3):
-            piUtils.applyHeatingTankControl(heating_tank_temp=35.0, setpoint=40.0)
+            piUtils.applyHeatingTankControl(heating_tank_temp=35.0, main_temp_setpoint=34.0)
         self.assertTrue(piUtils.heaterActive)
 
-        piUtils.applyHeatingTankControl(heating_tank_temp=None, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=None, main_temp_setpoint=34.0)
         self.assertFalse(piUtils.heaterActive)
 
     def test_rpi_gpio_mixer_and_heater_outputs(self):
-        """Test GPIO pin outputs on RPi mode for mixerPin and heatingSystemPin."""
+        """Test GPIO pin outputs on RPi mode for mixerPin and heatingSystemPin (with heating valve closed)."""
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
         mock_gpio.LOW = 0
+        piUtils.setHeatingValvePosition(0)
 
         with patch.object(piUtils, 'isRpiPresent', True), \
              patch.object(piUtils, 'GPIO', mock_gpio):
@@ -182,92 +189,52 @@ class TestMixerAndHeating(unittest.TestCase):
             mock_gpio.cleanup.assert_called_once()
 
     def test_apply_temperature_control_activates_heating_and_mixer(self):
-        """Test applyTemperatureControl activates heating and keeps mixer always enabled even when stabilized."""
+        """Test applyTemperatureControl activates heating, switches to cooling valve at setpoint, and keeps mixer always ON."""
         piUtils.reset_temperature_control_state()
-        # Temperature = 24.0, setpoint = 26.0, tolerance = 0.5 (low = 25.5, requires 3 consecutive readings)
+        # Room temp = 24.2, main = 24.0, setpoint = 26.0, tolerance = 0.5 -> 3 readings activate heating mode
         for _ in range(3):
-            piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, secondary_temp=24.2)
+            piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, room_temp=24.2)
         self.assertTrue(piUtils.heatingSystemActive)
         self.assertTrue(piUtils.heatingValveOpen)
         self.assertFalse(piUtils.coolingSystemActive)
         self.assertFalse(piUtils.coolingValveOpen)
         self.assertTrue(piUtils.mixerActive)
 
-        # Temperature returns to stable = 26.0 -> mixer stays ALWAYS enabled
-        piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-        self.assertFalse(piUtils.heatingSystemActive)
+        # Temperature reaches setpoint = 26.0 -> heating valve closes, cooling valve opens continuously, mixer stays ON
+        piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=24.2)
         self.assertFalse(piUtils.heatingValveOpen)
+        self.assertTrue(piUtils.coolingValveOpen)
         self.assertTrue(piUtils.mixerActive)
         self.assertIsNone(piUtils._mixer_timer)
 
-    def test_mixing_fan_remains_on_when_heating_disabled_by_mixing_tank_overtemp(self):
+    def test_mixer_remains_on_when_room_temp_switches_between_heating_and_cooling_modes(self):
         """
-        Even when the heating system is disabled because the mixing tank exceeded the limit
-        or main tank stabilizes, the mixing fan (mixer motor) remains ALWAYS ON.
+        Even as the room temp sensor switches the system between heating mode and cooling mode,
+        the mixer motor remains ALWAYS ON.
         """
         piUtils.reset_temperature_control_state()
-        # 1. Trigger heating mode with 3 low readings on main tank
+        # 1. Room colder (24.0C) -> Heating mode
         for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=25.0)
+            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, room_temp=24.0)
         self.assertTrue(piUtils.heatingSystemActive)
         self.assertTrue(piUtils.heatingValveOpen)
         self.assertTrue(piUtils.mixerActive)
         self.assertTrue(piUtils.mixingFanActive)
 
-        # 2. Exceed limit in mixing tank (3 consecutive readings at 28.2 C)
+        # 2. Room warms (28.0C >= 26.5C) for 3 readings -> Cooling mode
         for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=24.0, setpoint=26.0, tolerance=0.5, secondary_temp=28.2)
-
-        # Heating system disabled, heating valve still open
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertTrue(piUtils.heatingValveOpen)
-        self.assertTrue(piUtils._heating_disabled_by_mixing)
-
-        # Mixing fan must REMAIN ON
-        self.assertTrue(piUtils.mixerActive)
-        self.assertTrue(piUtils.mixingFanActive)
-        self.assertIsNone(piUtils._mixer_timer)
-
-        # 3. Main tank returns to stable temperature (26.0 C) -> mixer stays ALWAYS enabled
-        piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.0)
-        self.assertFalse(piUtils.heatingSystemActive)
-        self.assertFalse(piUtils._heating_disabled_by_mixing)
-        self.assertTrue(piUtils.mixerActive)
-        self.assertTrue(piUtils.mixingFanActive)
-        self.assertIsNone(piUtils._mixer_timer)
-
-    def test_mixing_fan_remains_on_when_cooling_disabled_by_mixing_tank_undertemp(self):
-        """
-        Even when the cooling system is disabled because the mixing tank dropped below setpoint
-        or main tank stabilizes, the mixing fan (mixer motor) remains ALWAYS ON.
-        """
-        piUtils.reset_temperature_control_state()
-        # 1. Trigger cooling mode with 3 high readings on main tank
-        for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=27.0)
+            piUtils.applyTemperatureControl(temperature=27.0, setpoint=26.0, tolerance=0.5, room_temp=28.0)
         self.assertTrue(piUtils.coolingSystemActive)
         self.assertTrue(piUtils.coolingValveOpen)
-        self.assertTrue(piUtils.mixerActive)
-        self.assertTrue(piUtils.mixingFanActive)
-
-        # 2. Exceed limit in mixing tank (3 consecutive readings at 23.5 C)
-        for _ in range(3):
-            piUtils.applyTemperatureControl(temperature=28.0, setpoint=26.0, tolerance=0.5, secondary_temp=23.5)
-
-        # Cooling system disabled, cooling valve still open
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertTrue(piUtils.coolingValveOpen)
-        self.assertTrue(piUtils._cooling_disabled_by_mixing)
-
-        # Mixing fan must REMAIN ON
+        self.assertFalse(piUtils.heatingValveOpen)
         self.assertTrue(piUtils.mixerActive)
         self.assertTrue(piUtils.mixingFanActive)
         self.assertIsNone(piUtils._mixer_timer)
 
-        # 3. Main tank returns to stable temperature (26.0 C) -> mixer stays ALWAYS enabled
-        piUtils.applyTemperatureControl(temperature=26.0, setpoint=26.0, tolerance=0.5, secondary_temp=26.0)
-        self.assertFalse(piUtils.coolingSystemActive)
-        self.assertFalse(piUtils._cooling_disabled_by_mixing)
+        # 3. Main tank reaches -0.5 from setpoint (25.5C) -> switches to heating valve continuously, mixer stays ON
+        piUtils.applyTemperatureControl(temperature=25.5, setpoint=26.0, tolerance=0.5, room_temp=28.0)
+        self.assertTrue(piUtils.heatingValveOpen)
+        self.assertFalse(piUtils.coolingValveOpen)
         self.assertTrue(piUtils.mixerActive)
         self.assertTrue(piUtils.mixingFanActive)
         self.assertIsNone(piUtils._mixer_timer)

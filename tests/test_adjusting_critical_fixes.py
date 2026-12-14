@@ -63,10 +63,9 @@ class TestAdjustingCriticalFixes(unittest.TestCase):
         self.assertTrue(piUtils.is_startup_adjusting())
 
         # User changes main temp setpoint from 26 -> 30 while current reading is 26.0C (Critical diff=4C)
-        # and heating tank setpoint from 40 -> 34 while current reading is 39.5C (Critical diff=5.5C)
         latest = {
             "temperature": 26.0,
-            "heating_tank_temperature": 39.5,
+            "heating_tank_temperature": 30.0,
             "dissolved_oxygen": 5.0,
         }
         with patch.object(routes, "get_latest_reading", return_value=latest):
@@ -74,7 +73,6 @@ class TestAdjustingCriticalFixes(unittest.TestCase):
                 "/api/controls/sliders",
                 json={
                     "temperature_setpoint": 30.0,
-                    "heating_tank_setpoint": 34.0,
                     "dissolved_oxygen_setpoint": 7.2,
                     "led_intensity": 1000.0,
                 },
@@ -82,28 +80,23 @@ class TestAdjustingCriticalFixes(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             data = res.get_json()
             self.assertTrue(data["adjusting_state"]["temperature"])
-            self.assertTrue(data["adjusting_state"]["heating_tank_temperature"])
             self.assertFalse(routes.IS_SYSTEM_START["temperature"])
-            self.assertFalse(routes.IS_SYSTEM_START["heating_tank_temperature"])
 
         # Subsequent sensor ticks while startup is STILL in progress must NOT clear
         # SETPOINT_ADJUSTING for user-changed setpoints!
         targets = {
             "temperature_setpoint": 30.0,
-            "heating_tank_setpoint": 34.0,
             "dissolved_oxygen_setpoint": 7.2,
         }
         for _ in range(5):
             routes.update_adjusting_state_for_reading(latest, targets=targets)
 
         self.assertTrue(routes.SETPOINT_ADJUSTING["temperature"])
-        self.assertTrue(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
         self.assertTrue(routes.SETPOINT_ADJUSTING["dissolved_oxygen"])
 
         # GET /api/controls still reports adjusting_state=True
         ctrl = self.client.get("/api/controls").get_json()
         self.assertTrue(ctrl["adjusting_state"]["temperature"])
-        self.assertTrue(ctrl["adjusting_state"]["heating_tank_temperature"])
 
     # ------------------------------------------------------------------
     # Fix 3 (Backend): 3-reading debounce + no clearing during maintenance mode

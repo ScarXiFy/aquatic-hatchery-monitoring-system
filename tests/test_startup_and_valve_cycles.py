@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -8,13 +9,21 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import create_app
+from app.config import Config
 import app.api.piUtils as piUtils
 import app.api.routes as routes
 
 
 class TestStartupAndValveCycles(unittest.TestCase):
     def setUp(self):
-        self.app = create_app()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmpdir.name) / "test_startup_valves.db"
+
+        class TestConfig(Config):
+            TESTING = True
+            DATABASE = str(self.db_path)
+
+        self.app = create_app(TestConfig)
         self.app_context = self.app.app_context()
         self.app_context.push()
 
@@ -53,6 +62,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils._mixer_timer.cancel()
             piUtils._mixer_timer = None
         self.app_context.pop()
+        self.tmpdir.cleanup()
 
     def wait_for(self, condition, timeout=1.0, interval=0.01):
         start = time.time()
@@ -63,17 +73,14 @@ class TestStartupAndValveCycles(unittest.TestCase):
         return condition()
 
     # -------------------------------------------------------------------------
-    # 1. EXACT VALVE STEP TABLES (HEATING & COOLING)
+    # 1. BINARY VALVE STEP TABLES (HEATING & COOLING: 0% / 100% ONLY)
     # -------------------------------------------------------------------------
-    def test_exact_heating_valve_step_counts_all_transitions(self):
+    def test_exact_heating_valve_step_counts_binary_transitions(self):
         """
-        Verify exact heating valve step counts:
-        - open <-> closed : HEAT_VALVE_STEP_AMOUNT (118)
-        - open -> 90% closed : HEAT_VALVE_OPEN_TO_90_STEPS (90)
-        - 90% closed (from open) -> closed : opens fully (90->100, 86), pauses 1.0s, then closes fully (100->0, 118)
-        - closed -> 90% closed : opens fully (0->100, 118), pauses 1.0s, then moves to 90% closed (100->90, 90), origin="open"
-        - 90% closed (from open) -> open : HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS (86)
-        - legacy 90% closed (from closed) -> open/closed : uses HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS (92)
+        Verify heating valve binary step counts (0% <-> 100% only; 90% removed):
+        - open <-> closed : HEAT_VALVE_STEP_AMOUNT (180)
+        - open dir: HEAT_VALVE_OPEN_DIR, close dir: HEAT_VALVE_CLOSE_DIR
+        - 90% position raises ValueError
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -81,148 +88,44 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
         piUtils.heatingValveOpen = True
         piUtils.heatingValvePosition = 100
-        piUtils.heatingValve90Origin = None
         piUtils._last_synced_heating_valve_open = True
-
-        self.assertEqual(piUtils.VALVE_MULTI_STAGE_DELAY, 1.0)
 
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
-             patch.object(piUtils, "_step_valve_motor") as mock_step, \
-             patch("app.api.piUtils.time.sleep") as mock_sleep:
+             patch.object(piUtils, "_step_valve_motor") as mock_step:
 
-            # 100 -> 90 : close (dir=1) - single stage, no inter-stage sleep
-            piUtils.setHeatingValvePosition(90)
-            mock_step.assert_called_once_with(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS)
-            mock_sleep.assert_not_called()
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.heatingValve90Origin, "open")
+            # 90% is removed -> ValueError
+            with self.assertRaises(ValueError):
+                piUtils.setHeatingValvePosition(90)
+            mock_step.assert_not_called()
 
-            # 90 (from open) -> 0 : open fully (dir=0), stop 1.0s, then close fully (dir=1)
-            events = []
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            mock_step.side_effect = lambda *args: events.append(("step", args))
-            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
+            # 100 -> 0 : close
             piUtils.setHeatingValvePosition(0)
-            self.assertEqual(
-                events,
-                [
-                    ("step", (6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)),
-                    ("sleep", 1.0),
-                    ("step", (6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT)),
-                ],
+            mock_step.assert_called_once_with(
+                6, 13, 19, piUtils.HEAT_VALVE_CLOSE_DIR, piUtils.HEAT_VALVE_STEP_AMOUNT
             )
-            mock_step.side_effect = None
-            mock_sleep.side_effect = None
             self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertIsNone(piUtils.heatingValve90Origin)
+            self.assertFalse(piUtils.heatingValveOpen)
 
-            # 0 -> 90 : open fully (dir=0), stop 1.0s, then close to 90% closed (dir=1)
-            events = []
+            # 0 -> 0 : no-op
             mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            mock_step.side_effect = lambda *args: events.append(("step", args))
-            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
-            piUtils.setHeatingValvePosition(90)
-            self.assertEqual(
-                events,
-                [
-                    ("step", (6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT)),
-                    ("sleep", 1.0),
-                    ("step", (6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS)),
-                ],
-            )
-            mock_step.side_effect = None
-            mock_sleep.side_effect = None
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.heatingValve90Origin, "open")
+            piUtils.setHeatingValvePosition(0)
+            mock_step.assert_not_called()
 
-            # 90 (arrived via full open) -> 100 : open (dir=0)
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
+            # 0 -> 100 : open
             piUtils.setHeatingValvePosition(100)
-            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)
-            mock_sleep.assert_not_called()
+            mock_step.assert_called_once_with(
+                6, 13, 19, piUtils.HEAT_VALVE_OPEN_DIR, piUtils.HEAT_VALVE_STEP_AMOUNT
+            )
             self.assertEqual(piUtils.heatingValvePosition, 100)
+            self.assertTrue(piUtils.heatingValveOpen)
 
-            # Full travel 100 -> 0 -> 100 : 118 each
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setHeatingValvePosition(0)
-            mock_step.assert_called_once_with(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT)
-            mock_sleep.assert_not_called()
-
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setHeatingValvePosition(100)
-            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT)
-            mock_sleep.assert_not_called()
-
-            # Reversal: 100 -> 90 -> 100
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setHeatingValvePosition(90)
-            mock_step.assert_called_once_with(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS)
-            mock_step.reset_mock()
-            piUtils.setHeatingValvePosition(100)
-            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)
-            mock_sleep.assert_not_called()
-
-            # 0 -> 90 (via full open) -> 0 : each transition goes via 100% with 1.0s stop
-            piUtils.setHeatingValvePosition(0)
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setHeatingValvePosition(90)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT),
-                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-            self.assertEqual(piUtils.heatingValve90Origin, "open")
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setHeatingValvePosition(0)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
-                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertIsNone(piUtils.heatingValve90Origin)
-
-            # Legacy DB state 90 (origin="closed") -> 0 still opens fully using from-closed steps, pauses 1.0s, then closes
-            piUtils.heatingValvePosition = 90
-            piUtils.heatingValve90Origin = "closed"
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setHeatingValvePosition(0)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS),
-                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertIsNone(piUtils.heatingValve90Origin)
-
-    def test_exact_cooling_valve_step_counts_all_transitions(self):
+    def test_exact_cooling_valve_step_counts_binary_transitions(self):
         """
-        Verify exact cooling valve step counts:
-        - open <-> closed : COOL_VALVE_STEP_AMOUNT (112)
-        - open -> 90% closed : COOL_VALVE_OPEN_TO_90_STEPS (82)
-        - 90% closed (from open) -> closed : opens fully (90->100, 90), pauses 1.0s, then closes fully (100->0, 112)
-        - closed -> 90% closed : opens fully (0->100, 112), pauses 1.0s, then moves to 90% closed (100->90, 82), origin="open"
-        - 90% closed (from open) -> open : COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS (90)
-        - legacy 90% closed (from closed) -> open/closed : uses COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS (92)
+        Verify cooling valve binary step counts (0% <-> 100% only; 90% removed):
+        - open <-> closed : COOL_VALVE_STEP_AMOUNT (180)
+        - open dir: COOL_VALVE_OPEN_DIR, close dir: COOL_VALVE_CLOSE_DIR
+        - 90% position raises ValueError
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
@@ -230,254 +133,120 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
         piUtils.coolingValveOpen = True
         piUtils.coolingValvePosition = 100
-        piUtils.coolingValve90Origin = None
         piUtils._last_synced_cooling_valve_open = True
 
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
-             patch.object(piUtils, "_step_valve_motor") as mock_step, \
-             patch("app.api.piUtils.time.sleep") as mock_sleep:
+             patch.object(piUtils, "_step_valve_motor") as mock_step:
 
-            # 100 -> 90 : close (dir=0)
-            piUtils.setCoolingValvePosition(90)
-            mock_step.assert_called_once_with(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS)
-            mock_sleep.assert_not_called()
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValve90Origin, "open")
+            # 90% is removed -> ValueError
+            with self.assertRaises(ValueError):
+                piUtils.setCoolingValvePosition(90)
+            mock_step.assert_not_called()
 
-            # 90 (from open) -> 0 : open fully (dir=1), stop 1.0s, then close fully (dir=0)
-            events = []
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            mock_step.side_effect = lambda *args: events.append(("step", args))
-            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
+            # 100 -> 0 : close
             piUtils.setCoolingValvePosition(0)
-            self.assertEqual(
-                events,
-                [
-                    ("step", (25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)),
-                    ("sleep", 1.0),
-                    ("step", (25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT)),
-                ],
+            mock_step.assert_called_once_with(
+                25, 24, 23, piUtils.COOL_VALVE_CLOSE_DIR, piUtils.COOL_VALVE_STEP_AMOUNT
             )
-            mock_step.side_effect = None
-            mock_sleep.side_effect = None
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertIsNone(piUtils.coolingValve90Origin)
+            self.assertFalse(piUtils.coolingValveOpen)
 
-            # 0 -> 90 : open fully (dir=1), stop 1.0s, then close to 90% closed (dir=0)
-            events = []
+            # 0 -> 100 : open
             mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            mock_step.side_effect = lambda *args: events.append(("step", args))
-            mock_sleep.side_effect = lambda secs: events.append(("sleep", secs))
-            piUtils.setCoolingValvePosition(90)
-            self.assertEqual(
-                events,
-                [
-                    ("step", (25, 24, 23, 1, piUtils.COOL_VALVE_STEP_AMOUNT)),
-                    ("sleep", 1.0),
-                    ("step", (25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS)),
-                ],
-            )
-            mock_step.side_effect = None
-            mock_sleep.side_effect = None
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValve90Origin, "open")
-
-            # 90 (arrived via full open) -> 100 : open (dir=1)
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
             piUtils.setCoolingValvePosition(100)
-            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)
-            mock_sleep.assert_not_called()
+            mock_step.assert_called_once_with(
+                25, 24, 23, piUtils.COOL_VALVE_OPEN_DIR, piUtils.COOL_VALVE_STEP_AMOUNT
+            )
             self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertTrue(piUtils.coolingValveOpen)
 
-            # Full travel 100 -> 0 -> 100 : COOL_VALVE_STEP_AMOUNT each
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setCoolingValvePosition(0)
-            mock_step.assert_called_once_with(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT)
-            mock_sleep.assert_not_called()
-
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setCoolingValvePosition(100)
-            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_STEP_AMOUNT)
-            mock_sleep.assert_not_called()
-
-            # Reversal: 100 -> 90 -> 100
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setCoolingValvePosition(90)
-            mock_step.assert_called_once_with(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS)
-            mock_step.reset_mock()
-            piUtils.setCoolingValvePosition(100)
-            mock_step.assert_called_once_with(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS)
-            mock_sleep.assert_not_called()
-
-            # 0 -> 90 (via full open) -> 0 : each transition goes via 100% with 1.0s stop
-            piUtils.setCoolingValvePosition(0)
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setCoolingValvePosition(90)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_STEP_AMOUNT),
-                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-            self.assertEqual(piUtils.coolingValve90Origin, "open")
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setCoolingValvePosition(0)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
-                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-            self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertIsNone(piUtils.coolingValve90Origin)
-
-            # Legacy DB state 90 (origin="closed") -> 0 still opens fully using from-closed steps, pauses 1.0s, then closes
-            piUtils.coolingValvePosition = 90
-            piUtils.coolingValve90Origin = "closed"
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.setCoolingValvePosition(0)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_CLOSED_TO_OPEN_STEPS),
-                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-            self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertIsNone(piUtils.coolingValve90Origin)
-
-    def test_automated_heating_stable_cooling_stable_heating_exact_steps(self):
+    def test_automated_heating_setpoint_cooling_switch_exact_steps(self):
         """
-        Verify exact step sequence during automated control:
-        1. Heating active (heat=100, cool=0) -> stabilize -> heat 100->90, cool 0->100->(1s)->90
-        2. Cooling triggered -> heat 90(open)->100->(1s)->0, cool 90(open)->100
-        3. Stabilize -> heat 0->100->(1s)->90, cool 100->90
-        4. Heating triggered -> cool 90(open)->100->(1s)->0, heat 90(open)->100
+        Verify exact binary step sequence during automated control:
+        1. Cold room triggers heating -> heat 0->100, cool stays 0.
+        2. Main tank reaches setpoint (26.0C) -> switches to cooling valve continuously: heat 100->0, cool 0->100.
+        3. Hot room triggers cooling -> stays cool 100, heat 0.
+        4. Main tank reaches setpoint - 0.5 (25.5C) -> switches to heating valve continuously: cool 100->0, heat 0->100.
         """
         mock_gpio = MagicMock()
         mock_gpio.HIGH = 1
         mock_gpio.LOW = 0
 
         piUtils.heatingValveOpen = False
+        piUtils.heatingValvePosition = 0
+        piUtils._last_synced_heating_valve_open = False
         piUtils.coolingValveOpen = False
+        piUtils.coolingValvePosition = 0
+        piUtils._last_synced_cooling_valve_open = False
         piUtils.reset_temperature_control_state()
 
         with patch.object(piUtils, "isRpiPresent", True), \
              patch.object(piUtils, "GPIO", mock_gpio), \
-             patch.object(piUtils, "_step_valve_motor") as mock_step, \
-             patch("app.api.piUtils.time.sleep") as mock_sleep:
+             patch.object(piUtils, "_step_valve_motor") as mock_step:
 
-            # 1. Trigger heating (heat 0->100: 118 open; cool stays 0)
+            # 1. Cold room (23.0C) triggers heating after 3 readings
+            # (readings 1 & 2 default to cooling valve open while waiting, reading 3 switches to heating valve)
             for _ in range(3):
-                piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, secondary_temp=24.5)
+                piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, room_temp=23.0)
             self.assertEqual(piUtils.heatingValvePosition, 100)
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            mock_step.assert_called_once_with(6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT)
-            mock_sleep.assert_not_called()
-
-            # 2. Stabilize -> both valves go to 90% closed: heat 100->90, cool 0->100->(1s stop)->90
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
             self.assertEqual(
-                mock_step.call_args_list,
+                mock_step.call_args_list[-2:],
                 [
-                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS),
-                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_STEP_AMOUNT),
-                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS),
+                    unittest.mock.call(25, 24, 23, piUtils.COOL_VALVE_CLOSE_DIR, piUtils.COOL_VALVE_STEP_AMOUNT),
+                    unittest.mock.call(6, 13, 19, piUtils.HEAT_VALVE_OPEN_DIR, piUtils.HEAT_VALVE_STEP_AMOUNT),
                 ],
             )
-            mock_sleep.assert_called_once_with(1.0)
 
-            # 3. Trigger cooling (3 readings): readings 1 & 2 must NOT move valves from 90% closed
+            # 2. Main tank reaches setpoint (26.0C) -> switches to cooling valve continuously (heat 100->0, cool 0->100)
             mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.applyTemperatureControl(28.0, 26.0, tolerance=0.5, secondary_temp=27.5)
-            piUtils.applyTemperatureControl(28.0, 26.0, tolerance=0.5, secondary_temp=27.5)
-            mock_step.assert_not_called()
-            mock_sleep.assert_not_called()
-
-            # Reading 3 triggers cooling -> heat 90(open)->100->(1s stop)->0, cool 90(open)->100
-            piUtils.applyTemperatureControl(28.0, 26.0, tolerance=0.5, secondary_temp=27.5)
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=23.0)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(
                 mock_step.call_args_list,
                 [
-                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
-                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_STEP_AMOUNT),
-                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
+                    unittest.mock.call(6, 13, 19, piUtils.HEAT_VALVE_CLOSE_DIR, piUtils.HEAT_VALVE_STEP_AMOUNT),
+                    unittest.mock.call(25, 24, 23, piUtils.COOL_VALVE_OPEN_DIR, piUtils.COOL_VALVE_STEP_AMOUNT),
                 ],
             )
-            mock_sleep.assert_called_once_with(1.0)
 
-            # 4. Stabilize -> heat 0->100->(1s stop)->90, cool 100->90
+            # 3. Room warms up (29.0C) -> cooling system activates; cooling valve already 100%, no extra steps
             mock_step.reset_mock()
-            mock_sleep.reset_mock()
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertEqual(
-                mock_step.call_args_list,
-                [
-                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_STEP_AMOUNT),
-                    unittest.mock.call(6, 13, 19, 1, piUtils.HEAT_VALVE_OPEN_TO_90_STEPS),
-                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_OPEN_TO_90_STEPS),
-                ],
-            )
-            mock_sleep.assert_called_once_with(1.0)
-
-            # 5. Trigger heating -> cool 90(open)->100->(1s stop)->0, heat 90(open)->100
-            mock_step.reset_mock()
-            mock_sleep.reset_mock()
             for _ in range(3):
-                piUtils.applyTemperatureControl(24.0, 26.0, tolerance=0.5, secondary_temp=24.5)
+                piUtils.applyTemperatureControl(27.0, 26.0, tolerance=0.5, room_temp=29.0)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            mock_step.assert_not_called()
+
+            # 4. Main tank reaches -0.5C from setpoint (25.5C) -> switches to heating valve continuously (cool 100->0, heat 0->100)
+            mock_step.reset_mock()
+            piUtils.applyTemperatureControl(25.5, 26.0, tolerance=0.5, room_temp=29.0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertEqual(piUtils.heatingValvePosition, 100)
             self.assertEqual(
                 mock_step.call_args_list,
                 [
-                    unittest.mock.call(25, 24, 23, 1, piUtils.COOL_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
-                    unittest.mock.call(25, 24, 23, 0, piUtils.COOL_VALVE_STEP_AMOUNT),
-                    unittest.mock.call(6, 13, 19, 0, piUtils.HEAT_VALVE_90_FROM_OPEN_TO_OPEN_STEPS),
+                    unittest.mock.call(25, 24, 23, piUtils.COOL_VALVE_CLOSE_DIR, piUtils.COOL_VALVE_STEP_AMOUNT),
+                    unittest.mock.call(6, 13, 19, piUtils.HEAT_VALVE_OPEN_DIR, piUtils.HEAT_VALVE_STEP_AMOUNT),
                 ],
             )
-            mock_sleep.assert_called_once_with(1.0)
 
     # -------------------------------------------------------------------------
-    # 2. INITIAL STARTUP SEQUENCE & FULL ADJUSTMENT PHASE
+    # 2. INITIAL STARTUP SEQUENCE & CONDITIONAL HEATING TANK ADJUSTMENT
     # -------------------------------------------------------------------------
-    def test_initial_startup_skips_tank_refill_and_gates_main_tank_on_heating_tank(self):
+    def test_initial_startup_gates_main_tank_on_heating_tank_when_heating_required(self):
         """
-        Verify complete initial startup lifecycle without automatic startup tank refill:
-        1. Both valves close (0%), both heating & cooling pumps stay OFF, cooling peltiers
-           activate immediately (ALWAYS ON), and startup enters STARTUP_PHASE_HEATING_TANK_ADJUST directly.
-        2. Heater activates after 3 consecutive low heating tank readings.
-        3. Even while main tank needs heating (22C vs 26C), heating valve MUST remain CLOSED (0%)
-           until heating tank reaches optimal range (>= 39.0C for 40C setpoint) for 3 consecutive readings.
-        4. Once heating tank reaches optimal range, main tank heating valve opens (100%, cooling valve 0%).
-        5. System remains in adjustment phase until heating tank, main tank temp, AND DO are all adjusted,
-           then enters STARTUP_PHASE_RUNNING with both valves at 90% closed and peltiers still ON.
+        Verify complete initial startup lifecycle when heating is required:
+        1. Both valves close (0%), pumps OFF, cooling peltiers ON (ALWAYS ON).
+        2. Heater activates after 3 consecutive readings < min(38.0, main_sp + 6.0) (32.0C for 26.0C).
+        3. Heating valve MUST remain CLOSED (0%) until heating tank reaches >= 32.0C for 3 readings.
+        4. Once heating tank reaches >= 32.0C, heating valve opens (100%, cooling 0%, heater OFF).
+        5. Once main tank reaches setpoint (26.0C), switches to cooling valve continuously (cooling=100%, heating=0%).
+        6. Once DO also reaches setpoint, startup enters STARTUP_PHASE_RUNNING.
         """
         try:
-            # Start with cooling valve open (default) and pumps ON to verify startup closes valves & turns pumps OFF
             piUtils.coolingValveOpen = True
             piUtils.coolingValvePosition = 100
             piUtils._last_synced_cooling_valve_open = True
@@ -489,7 +258,6 @@ class TestStartupAndValveCycles(unittest.TestCase):
 
             piUtils.begin_initial_startup(self.app)
 
-            # Enters HEATING_TANK_ADJUST directly (no startup tank refill/priming)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
             self.assertTrue(piUtils.is_startup_adjusting())
             self.assertEqual(piUtils.heatingValvePosition, 0)
@@ -500,14 +268,13 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertTrue(piUtils.peltiersActive)
             self.assertTrue(piUtils._peltiers_always_on)
 
-            # Heating tank adjusts first (3 consecutive low readings turn heater ON)
+            # Heating tank adjusts first (3 consecutive low readings < 32.0C turn heater ON)
             for _ in range(2):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
-                    secondary_temp=22.0,
-                    heating_tank_temp=30.0,
-                    heating_tank_setpoint=40.0,
+                    room_temp=22.0,
+                    heating_tank_temp=28.0,
                     do_level=6.0,
                     do_setpoint=7.2,
                 )
@@ -519,9 +286,8 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
-                secondary_temp=22.0,
-                heating_tank_temp=30.0,
-                heating_tank_setpoint=40.0,
+                room_temp=22.0,
+                heating_tank_temp=28.0,
                 do_level=6.0,
                 do_setpoint=7.2,
             )
@@ -530,52 +296,31 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
 
-            # Heating tank still below 38.0C (37.9C, outside 2.0C threshold of 40.0C setpoint):
-            # Heater stays ON and valves remain CLOSED.
-            piUtils.run_automated_control_cycle(
-                temperature=22.0,
-                temp_setpoint=26.0,
-                secondary_temp=22.0,
-                heating_tank_temp=37.9,
-                heating_tank_setpoint=40.0,
-                do_level=6.0,
-                do_setpoint=7.2,
-            )
-            self.assertTrue(piUtils.heaterActive)
-            self.assertFalse(piUtils._startup_heating_tank_ready)
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
-
-            # Reaching 38.0C (setpoint - 2.0C): heater turns OFF immediately!
-            # First 2 readings within 2.0C threshold wait for 3 consecutive readings.
-            for temp_reading in (38.0, 38.2):
+            # Reaching 32.0C (main_sp + 6.0): heater turns OFF immediately!
+            for temp_reading in (32.0, 32.2):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
-                    secondary_temp=22.0,
+                    room_temp=22.0,
                     heating_tank_temp=temp_reading,
-                    heating_tank_setpoint=40.0,
                     do_level=6.0,
                     do_setpoint=7.2,
                 )
                 self.assertFalse(piUtils.heaterActive)
-                self.assertFalse(piUtils._heating_tank_adjusting)
                 self.assertFalse(piUtils._startup_heating_tank_ready)
                 self.assertEqual(piUtils.heatingValvePosition, 0)
                 self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
 
-            # 3rd consecutive reading within 2.0C threshold (38.5C) -> enters MAIN_ADJUST!
+            # 3rd consecutive reading >= 32.0C -> enters MAIN_ADJUST!
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
-                secondary_temp=22.0,
-                heating_tank_temp=38.5,
-                heating_tank_setpoint=40.0,
+                room_temp=22.0,
+                heating_tank_temp=32.5,
                 do_level=6.0,
                 do_setpoint=7.2,
             )
             self.assertFalse(piUtils.heaterActive)
-            self.assertFalse(piUtils._heating_tank_adjusting)
             self.assertTrue(piUtils._startup_heating_tank_ready)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
 
@@ -584,38 +329,35 @@ class TestStartupAndValveCycles(unittest.TestCase):
                 piUtils.run_automated_control_cycle(
                     temperature=22.0,
                     temp_setpoint=26.0,
-                    secondary_temp=23.0,
-                    heating_tank_temp=40.0,
-                    heating_tank_setpoint=40.0,
+                    room_temp=22.0,
+                    heating_tank_temp=33.0,
                     do_level=6.0,
                     do_setpoint=7.2,
                 )
             self.assertEqual(piUtils.heatingValvePosition, 100)
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertTrue(piUtils.peltiersActive)  # Cooling system stays always ON
+            self.assertTrue(piUtils.peltiersActive)
 
             # Main tank reaches setpoint (26.0C) while DO is still low (6.0 vs 7.2)
-            # Both valves move to 90% closed, but startup is NOT finished yet until DO adjusts!
+            # Switches to cooling valve continuously (cooling=100%, heating=0%), startup waits for DO!
             piUtils.run_automated_control_cycle(
                 temperature=26.0,
                 temp_setpoint=26.0,
-                secondary_temp=26.0,
-                heating_tank_temp=40.0,
-                heating_tank_setpoint=40.0,
+                room_temp=22.0,
+                heating_tank_temp=33.0,
                 do_level=6.0,
                 do_setpoint=7.2,
             )
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertTrue(piUtils._startup_main_temp_ready)
             self.assertFalse(piUtils._startup_do_ready)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
             self.assertTrue(piUtils.peltiersActive)
 
-            # Verify routes.update_adjusting_state_for_reading reflects startup readiness
             routes.update_adjusting_state_for_reading(
-                {"temperature": 26.0, "heating_tank_temperature": 40.0, "dissolved_oxygen": 6.0},
-                {"temperature_setpoint": 26.0, "heating_tank_setpoint": 40.0, "dissolved_oxygen_setpoint": 7.2},
+                {"temperature": 26.0, "room_temperature": 22.0, "heating_tank_temperature": 33.0, "dissolved_oxygen": 6.0},
+                {"temperature_setpoint": 26.0, "dissolved_oxygen_setpoint": 7.2},
             )
             self.assertFalse(routes.SETPOINT_ADJUSTING["heating_tank_temperature"])
             self.assertFalse(routes.SETPOINT_ADJUSTING["temperature"])
@@ -625,9 +367,8 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.run_automated_control_cycle(
                 temperature=26.0,
                 temp_setpoint=26.0,
-                secondary_temp=26.0,
-                heating_tank_temp=40.0,
-                heating_tank_setpoint=40.0,
+                room_temp=22.0,
+                heating_tank_temp=33.0,
                 do_level=7.2,
                 do_setpoint=7.2,
             )
@@ -638,74 +379,47 @@ class TestStartupAndValveCycles(unittest.TestCase):
         finally:
             piUtils.cancel_pump_timers()
 
-    def test_initial_startup_cooling_main_tank_still_waits_for_heating_tank(self):
+    def test_initial_startup_cooling_skips_heating_tank_adjust_immediately(self):
         """
-        Even though the cooling system (8 peltiers) is ALWAYS activated on startup,
-        if the main tank requires cooling during initial adjustment, the cooling valve
-        MUST still wait (stay CLOSED 0%) until the heating tank reaches its user setpoint.
+        If initial settings require cooling (hot room/main tank), the heating tank adjusting
+        period is NOT needed: startup skips straight to MAIN_ADJUST and opens cooling valve
+        without turning on the immersion heater.
         """
         try:
             piUtils.begin_initial_startup(self.app)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_HEATING_TANK_ADJUST)
             self.assertTrue(piUtils.peltiersActive)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
 
-            # Main tank is very hot (31C vs 26C setpoint), heating tank still cold (28C vs 40C)
-            for _ in range(5):
-                piUtils.run_automated_control_cycle(
-                    temperature=31.0,
-                    temp_setpoint=26.0,
-                    secondary_temp=30.0,
-                    heating_tank_temp=28.0,
-                    heating_tank_setpoint=40.0,
-                    do_level=7.2,
-                    do_setpoint=7.2,
-                )
-                # Cooling valve MUST stay closed while heating tank is still adjusting!
-                self.assertEqual(piUtils.coolingValvePosition, 0)
-                self.assertEqual(piUtils.heatingValvePosition, 0)
-                self.assertTrue(piUtils.peltiersActive)
-
-            # Heating tank reaches 40C for 3 consecutive readings -> unlocks main tank adjustment
+            # Main tank & room are hot (31C / 30C vs 26C setpoint), heating tank is cold (24C)
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
                     temperature=31.0,
                     temp_setpoint=26.0,
-                    secondary_temp=30.0,
-                    heating_tank_temp=40.0,
-                    heating_tank_setpoint=40.0,
+                    room_temp=30.0,
+                    heating_tank_temp=24.0,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
+            self.assertTrue(piUtils._startup_heating_tank_ready)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
-
-            # Now main tank cooling triggers and opens cooling valve (100%) while heating valve stays 0%
-            for _ in range(3):
-                piUtils.run_automated_control_cycle(
-                    temperature=31.0,
-                    temp_setpoint=26.0,
-                    secondary_temp=30.0,
-                    heating_tank_temp=40.0,
-                    heating_tank_setpoint=40.0,
-                    do_level=7.2,
-                    do_setpoint=7.2,
-                )
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertFalse(piUtils.heaterActive)
+            self.assertTrue(piUtils.peltiersActive)
         finally:
             piUtils.cancel_pump_timers()
 
     # -------------------------------------------------------------------------
-    # 3. 50s VALVE-OPEN -> CLOSE -> 2m 15s REFILL -> REOPEN REPEAT & STABILIZATION
+    # 3. 50s VALVE-OPEN -> CLOSE -> 75s REFILL -> REOPEN REPEAT & OPPOSITE-VALVE SWITCH
     # -------------------------------------------------------------------------
-    def test_valve_open_50s_refill_cycle_repeats_and_stabilizes_cleanly(self):
+    def test_valve_open_50s_refill_cycle_repeats_and_switches_opposite_valve_cleanly(self):
         """
         Verify:
         - Valve opens (100%), stays open for VALVE_OPEN_MAX_DURATION (50s -> 0.06s in test),
-        - Closes (0%, 118 steps), turns on pump for PUMP_REFILL_DURATION (135s -> 0.08s in test),
-        - Turns off pump, reopens valve (100%, 118 steps) and REPEATS the cycle!
-        - If main tank stabilizes BEFORE 50s on a later cycle, cancels timer and sets both valves to 90% closed.
+        - Closes (0%), turns on pump for PUMP_REFILL_DURATION (75s -> 0.08s in test),
+        - Turns off pump, reopens valve (100%) and REPEATS the cycle!
+        - If main tank reaches setpoint DURING refill, once refill completes it switches cleanly
+          to opening the opposite (cooling) valve continuously (with its own 50s/75s refill cycle).
         """
         orig_open = piUtils.VALVE_OPEN_MAX_DURATION
         orig_refill = piUtils.PUMP_REFILL_DURATION
@@ -713,7 +427,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
         piUtils.PUMP_REFILL_DURATION = 0.08
         try:
             for _ in range(3):
-                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
+                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, room_temp=22.0)
             self.assertEqual(piUtils.heatingValvePosition, 100)
             self.assertFalse(piUtils.heatingPumpActive)
 
@@ -722,7 +436,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.heatingValvePosition, 0)
 
             # Control ticks during refill must keep heating valve closed
-            piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
+            piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, room_temp=22.0)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertTrue(piUtils.heatingPumpActive)
 
@@ -734,304 +448,72 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertTrue(self.wait_for(lambda: piUtils.heatingPumpActive, timeout=0.3))
             self.assertEqual(piUtils.heatingValvePosition, 0)
 
-            # Stabilize main tank DURING Cycle 2 refill -> once refill finishes, both valves move to 90% closed!
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertEqual(piUtils.heatingValvePosition, 0)  # waits for refill to finish
+            # Reach setpoint (26.0C) DURING Cycle 2 refill -> switches to cooling valve continuously
+            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=22.0)
+            self.assertEqual(piUtils._active_open_valve, "cooling")
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertTrue(self.wait_for(lambda: not piUtils.heatingPumpActive, timeout=0.3))
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertEqual(piUtils.heatingValve90Origin, "open")
-            self.assertEqual(piUtils.coolingValve90Origin, "open")
-        finally:
-            piUtils.cancel_pump_timers()
-            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
-            piUtils.PUMP_REFILL_DURATION = orig_refill
-
-    def test_stabilizing_before_50s_moves_to_90_starts_immediate_90s_refill_then_interval(self):
-        """
-        If main tank reaches setpoint before 50s elapse (transitioning 100% -> 90%):
-        - Cancels the 50s open timer and moves both valves to 90% closed.
-        - Immediately starts a 1m 30s (VALVE_90_PUMP_RUN_DURATION = 90s) refill on BOTH tanks.
-        - After 1m 30s, if valves are still at 90%, turns both pumps OFF and starts VALVE_90_PUMP_INTERVAL.
-        - After VALVE_90_PUMP_INTERVAL elapses, turns both pumps ON again for 1m 30s.
-        """
-        self.assertEqual(piUtils.VALVE_90_PUMP_RUN_DURATION, 90.0)
-        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
-        orig_refill = piUtils.PUMP_REFILL_DURATION
-        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
-        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
-        piUtils.VALVE_OPEN_MAX_DURATION = 0.25
-        piUtils.PUMP_REFILL_DURATION = 0.10
-        piUtils.VALVE_90_PUMP_INTERVAL = 0.10
-        piUtils.VALVE_90_PUMP_RUN_DURATION = 0.08
-        try:
-            for _ in range(3):
-                piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
-            self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertIsNotNone(piUtils._valve_open_timer)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-
-            # Stabilize before 50s timeout -> 100% -> 90% immediately starts 1m 30s refill on both pumps
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertIsNone(piUtils._valve_open_timer)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-            self.assertTrue(piUtils._valve_90_pump_active)
-            self.assertIsNone(piUtils._valve_90_wait_timer)
-
-            # Subsequent stable tick during 1:30 refill must keep pumps running without resetting timer
-            time.sleep(0.03)
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-
-            # After 1:30 refill completes -> both pumps turn OFF and VALVE_90_PUMP_INTERVAL wait timer starts
-            self.assertTrue(
-                self.wait_for(lambda: not piUtils.heatingPumpActive and not piUtils.coolingPumpActive, timeout=0.3)
-            )
-            self.assertFalse(piUtils._valve_90_pump_active)
-            self.assertIsNotNone(piUtils._valve_90_wait_timer)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-
-            # After VALVE_90_PUMP_INTERVAL elapses -> top-up pumps turn ON again
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.heatingPumpActive and piUtils.coolingPumpActive, timeout=0.3)
-            )
-        finally:
-            piUtils.cancel_pump_timers()
-            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
-            piUtils.PUMP_REFILL_DURATION = orig_refill
-            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
-            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
-
-    def test_moving_from_90_to_fully_open_refills_both_pumps_during_50s_then_continues_normal_cycle(self):
-        """
-        When valves move from 90% closed to fully open (100%):
-        - Both heating and cooling pumps turn ON immediately during the 50s open window.
-        - At the 50s timeout, the active valve closes (0%), the inactive tank's pump turns OFF,
-          and the active tank runs its normal closed-valve refill (PUMP_REFILL_DURATION).
-        - After the closed-valve refill completes, the active pump turns OFF, the active valve reopens (100%),
-          and the next 50s open window runs normally (pumps OFF during open, then normal refill).
-        """
-        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
-        orig_refill = piUtils.PUMP_REFILL_DURATION
-        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
-        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
-        piUtils.VALVE_OPEN_MAX_DURATION = 0.08
-        piUtils.PUMP_REFILL_DURATION = 0.08
-        piUtils.VALVE_90_PUMP_INTERVAL = 10.0
-        piUtils.VALVE_90_PUMP_RUN_DURATION = 10.0
-        try:
-            # Start at 90% closed (from 0% -> 90%, waiting on VALVE_90_PUMP_INTERVAL, pumps OFF)
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-
-            # Trigger cooling from 90% -> cooling valve 100%, heating valve 0%, BOTH pumps ON immediately for 50s
-            for _ in range(3):
-                piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
-            self.assertEqual(piUtils.coolingValvePosition, 100)
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-            self.assertTrue(piUtils._valve_open_refill_active)
-
-            # Another cooling tick during the 50s open window keeps both pumps ON
-            piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-
-            # After 50s timeout -> cooling valve closes (0%), heating pump turns OFF, cooling pump stays ON for normal refill
-            self.assertTrue(self.wait_for(lambda: piUtils._valve_refill_active == "cooling", timeout=0.3))
-            self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertFalse(piUtils._valve_open_refill_active)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-
-            # After normal refill finishes -> cooling pump turns OFF, cooling valve reopens (100%),
-            # and subsequent 50s open window runs normally with BOTH pumps OFF!
-            self.assertTrue(self.wait_for(lambda: not piUtils.coolingPumpActive, timeout=0.3))
-            self.assertEqual(piUtils.coolingValvePosition, 100)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-            self.assertFalse(piUtils._valve_open_refill_active)
-            self.assertIsNotNone(piUtils._valve_open_timer)
-
-            # Next 50s timeout closes cooling valve and runs cooling pump only (normal cycle)
+            # Cooling valve also runs its own 50s/75s refill cycle while continuously open
             self.assertTrue(self.wait_for(lambda: piUtils.coolingPumpActive, timeout=0.3))
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertFalse(piUtils.heatingPumpActive)
+            self.assertTrue(self.wait_for(lambda: not piUtils.coolingPumpActive, timeout=0.3))
+            self.assertEqual(piUtils.coolingValvePosition, 100)
         finally:
-            piUtils.cancel_pump_timers()
-            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
-            piUtils.PUMP_REFILL_DURATION = orig_refill
-            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
-            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
-
-    def test_moving_from_90_during_90s_refill_to_heating_open_and_back_to_90(self):
-        """
-        Verify full round-trip:
-        1. Heating valve opens (0% -> 100%, pumps OFF).
-        2. Stabilizes mid-50s (100% -> 90%): immediately starts 1:30 refill (both pumps ON).
-        3. While 1:30 refill is still active, heating triggers again (90% -> 100%):
-           cancels 1:30 timer, keeps both pumps ON for the 50s open window.
-        4. At 50s timeout, heating valve closes (0%), cooling pump turns OFF, heating pump runs normal refill.
-        Also verify: if stabilizing again mid-50s (100% -> 90%), it restarts the 1:30 refill seamlessly.
-        """
-        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
-        orig_refill = piUtils.PUMP_REFILL_DURATION
-        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
-        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
-        piUtils.VALVE_OPEN_MAX_DURATION = 0.08
-        piUtils.PUMP_REFILL_DURATION = 0.08
-        piUtils.VALVE_90_PUMP_INTERVAL = 0.12
-        piUtils.VALVE_90_PUMP_RUN_DURATION = 0.25
-        try:
-            # 1. Open heating valve from 0% -> 100% (pumps stay OFF)
-            for _ in range(3):
-                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
-            self.assertEqual(piUtils.heatingValvePosition, 100)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-
-            # 2. Stabilize before 50s -> 100% -> 90%, immediate 1:30 refill starts
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-            self.assertTrue(piUtils._valve_90_pump_active)
-
-            # 3. While 1:30 refill is active, trigger heating again (90% -> 100%)
-            for _ in range(3):
-                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
-            self.assertEqual(piUtils.heatingValvePosition, 100)
-            self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertFalse(piUtils._valve_90_pump_active)
-            self.assertTrue(piUtils._valve_open_refill_active)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-
-            # 4. At 50s timeout -> heating valve closes (0%), cooling pump OFF, heating pump runs normal refill
-            self.assertTrue(self.wait_for(lambda: piUtils._valve_refill_active == "heating", timeout=0.3))
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertFalse(piUtils._valve_open_refill_active)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-
-            # Wait for refill to finish (heating valve reopens 100%, pumps OFF)
-            self.assertTrue(self.wait_for(lambda: not piUtils.heatingPumpActive, timeout=0.3))
-            self.assertEqual(piUtils.heatingValvePosition, 100)
-
-            # Stabilize -> 90% -> trigger heating -> stabilize again mid-50s -> 1:30 refill runs then turns OFF
-            piUtils.VALVE_90_PUMP_RUN_DURATION = 0.08
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
-            for _ in range(3):
-                piUtils.applyTemperatureControl(23.0, 26.0, tolerance=0.5, secondary_temp=24.0)
-            self.assertTrue(piUtils._valve_open_refill_active)
-            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertFalse(piUtils._valve_open_refill_active)
-            self.assertTrue(piUtils._valve_90_pump_active)
-            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
-            self.assertTrue(
-                self.wait_for(lambda: not piUtils.heatingPumpActive and not piUtils.coolingPumpActive, timeout=0.3)
-            )
-            self.assertIsNotNone(piUtils._valve_90_wait_timer)
-        finally:
-            piUtils.cancel_pump_timers()
-            piUtils.VALVE_OPEN_MAX_DURATION = orig_open
-            piUtils.PUMP_REFILL_DURATION = orig_refill
-            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
-            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
-
-    def test_maintenance_mode_preserves_50s_open_refill_from_90_percent(self):
-        """Entering and exiting maintenance mode during a 90% -> 100% 50s open-window refill resumes it cleanly."""
-        orig_open = piUtils.VALVE_OPEN_MAX_DURATION
-        orig_refill = piUtils.PUMP_REFILL_DURATION
-        piUtils.VALVE_OPEN_MAX_DURATION = 0.12
-        piUtils.PUMP_REFILL_DURATION = 0.08
-        try:
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            for _ in range(3):
-                piUtils.applyTemperatureControl(29.0, 26.0, tolerance=0.5, secondary_temp=28.0)
-            self.assertTrue(piUtils._valve_open_refill_active)
-            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
-
-            piUtils.enter_maintenance_mode()
-            self.assertFalse(piUtils._valve_open_refill_active)
-            piUtils.set_maintenance_component("heating_pump", False)
-            piUtils.set_maintenance_component("cooling_pump", False)
-
-            piUtils.exit_maintenance_mode()
-            self.assertTrue(piUtils._valve_open_refill_active)
-            self.assertTrue(piUtils.heatingPumpActive and piUtils.coolingPumpActive)
-
-            # Remaining 50s open timer finishes -> closes cooling valve, turns heating pump OFF, keeps cooling pump ON
-            self.assertTrue(self.wait_for(lambda: piUtils._valve_refill_active == "cooling", timeout=0.4))
-            self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-        finally:
-            if piUtils.is_maintenance_mode():
-                piUtils.exit_maintenance_mode()
             piUtils.cancel_pump_timers()
             piUtils.VALVE_OPEN_MAX_DURATION = orig_open
             piUtils.PUMP_REFILL_DURATION = orig_refill
 
     # -------------------------------------------------------------------------
-    # 4. 3-READING HEATER DEACTIVATION FLUCTUATION RESET
+    # 4. 3-READING HEATER ACTIVATION & IMMEDIATE CUTOFF
     # -------------------------------------------------------------------------
     def test_heater_immediate_off_and_3_reading_on_during_regulation(self):
-        """During regulation (post-adjusting), heater turns OFF immediately on 1st reading >= setpoint - 2.0C, and waits for 3 consecutive readings < setpoint - 2.0C to turn back ON."""
-        # Turn heater ON (3 readings < 38.0C for 40.0C setpoint)
+        """During regulation (when heating system active and heating valve closed), heater turns OFF immediately at >= min(38, sp+6) and waits for 3 readings < cutoff to turn ON."""
+        piUtils._active_thermal_system = "heating"
+        piUtils.heatingValvePosition = 0
+        piUtils.heatingValveOpen = False
+
+        # main_sp=26.0 -> cutoff=32.0C; 3 readings < 32.0C turn heater ON
         for _ in range(3):
-            piUtils.applyHeatingTankControl(35.0, setpoint=40.0)
+            piUtils.applyHeatingTankControl(30.0, main_temp_setpoint=26.0)
         self.assertTrue(piUtils.heaterActive)
 
-        # 1st reading >= 38.0C -> turns OFF immediately
-        piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        # 1st reading >= 32.0C -> turns OFF immediately
+        piUtils.applyHeatingTankControl(32.0, main_temp_setpoint=26.0)
         self.assertFalse(piUtils.heaterActive)
 
-        # Maintaining: stays OFF at 38.5C and 38.0C
-        for _ in range(3):
-            piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        # Maintaining: stays OFF at 32.0C and 35.0C
+        for temp in (32.0, 35.0):
+            piUtils.applyHeatingTankControl(temp, main_temp_setpoint=26.0)
         self.assertFalse(piUtils.heaterActive)
 
-        # Drops below 38.0C -> waits for 3 consecutive readings to turn back ON; fluctuation resets counter
-        piUtils.applyHeatingTankControl(37.9, setpoint=40.0)
-        piUtils.applyHeatingTankControl(37.8, setpoint=40.0)
+        # Drops below 32.0C -> waits for 3 consecutive readings; fluctuation resets counter
+        piUtils.applyHeatingTankControl(31.5, main_temp_setpoint=26.0)
+        piUtils.applyHeatingTankControl(31.4, main_temp_setpoint=26.0)
         self.assertFalse(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(32.0, main_temp_setpoint=26.0)
         self.assertFalse(piUtils.heaterActive)
         self.assertEqual(piUtils._heating_tank_consecutive_low, 0)
 
         for _ in range(2):
-            piUtils.applyHeatingTankControl(37.9, setpoint=40.0)
+            piUtils.applyHeatingTankControl(31.5, main_temp_setpoint=26.0)
             self.assertFalse(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(37.9, setpoint=40.0)
+        piUtils.applyHeatingTankControl(31.5, main_temp_setpoint=26.0)
         self.assertTrue(piUtils.heaterActive)
 
-        # 1st reading back >= 38.0C -> turns OFF immediately again
-        piUtils.applyHeatingTankControl(38.0, setpoint=40.0)
+        # Hard 38C cutoff also disables immediately even for high main setpoint (34+6=40 -> capped at 38)
+        piUtils.applyHeatingTankControl(38.0, main_temp_setpoint=34.0)
         self.assertFalse(piUtils.heaterActive)
 
     # -------------------------------------------------------------------------
-    # 4b. DO ADJUSTMENT DURING HEATING TANK WARMUP + 90% PUMP CYCLE
+    # 4b. DO ADJUSTMENT DURING HEATING TANK WARMUP
     # -------------------------------------------------------------------------
     def test_do_adjusts_even_while_heating_tank_has_not_finished_adjusting(self):
         """
         Dissolved oxygen control must run immediately during startup while
         the heating tank temperature is still adjusting, even though heating/cooling valves
-        remain closed until the heating tank reaches its setpoint.
+        remain closed until the heating tank reaches its derived target.
         """
         try:
             piUtils.setDoSolenoidValveCount(0)
@@ -1043,14 +525,12 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertFalse(piUtils.heatingPumpActive)
             self.assertFalse(piUtils.coolingPumpActive)
 
-            # Low DO (6.0 vs 7.2) while heating tank is warming up -> DO solenoid opens & bleed closes 50%,
-            # while heating/cooling valves remain closed (0%)
+            # Low DO (6.0 vs 7.2) while heating tank is warming up (cold room 22C, main_sp 26C -> target 32C)
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
-                secondary_temp=22.0,
+                room_temp=22.0,
                 heating_tank_temp=25.0,
-                heating_tank_setpoint=40.0,
                 do_level=6.0,
                 do_setpoint=7.2,
             )
@@ -1063,9 +543,8 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
-                secondary_temp=22.0,
+                room_temp=22.0,
                 heating_tank_temp=28.0,
-                heating_tank_setpoint=40.0,
                 do_level=6.5,
                 do_setpoint=7.2,
             )
@@ -1075,13 +554,12 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
 
-            # DO reaches setpoint (7.2) while heating tank is STILL adjusting (30C < 40C)
+            # DO reaches setpoint (7.2) while heating tank is STILL adjusting (30C < 32C)
             piUtils.run_automated_control_cycle(
                 temperature=22.0,
                 temp_setpoint=26.0,
-                secondary_temp=22.0,
+                room_temp=22.0,
                 heating_tank_temp=30.0,
-                heating_tank_setpoint=40.0,
                 do_level=7.2,
                 do_setpoint=7.2,
             )
@@ -1093,73 +571,11 @@ class TestStartupAndValveCycles(unittest.TestCase):
         finally:
             piUtils.cancel_pump_timers()
 
-    def test_valves_at_90_percent_for_8_minutes_enable_pumps_for_1_5_minutes_then_turn_off(self):
+    def test_adjusting_setpoint_during_initial_startup_keeps_valves_closed_when_heating_required(self):
         """
-        Verify default timing constants (380s wait, 1.5m = 90s run) and behavior:
-        - When both valves remain at 90% closed for VALVE_90_PUMP_INTERVAL, BOTH heating and
-          cooling pumps turn ON for VALVE_90_PUMP_RUN_DURATION, then turn OFF, and repeat.
-        - Leaving 90% closed (e.g. triggering cooling) cancels the 90% cycle and transitions into
-          the 50s open-window refill with both pumps ON.
-        """
-        self.assertEqual(piUtils.VALVE_90_PUMP_INTERVAL, 380.0)
-        self.assertEqual(piUtils.VALVE_90_PUMP_RUN_DURATION, 90.0)
-
-        orig_interval = piUtils.VALVE_90_PUMP_INTERVAL
-        orig_run = piUtils.VALVE_90_PUMP_RUN_DURATION
-        piUtils.VALVE_90_PUMP_INTERVAL = 0.08
-        piUtils.VALVE_90_PUMP_RUN_DURATION = 0.08
-        try:
-            # Stabilize main tank -> both valves move to 90% closed and 8m timer starts
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, secondary_temp=26.0)
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-            self.assertFalse(piUtils.heatingPumpActive)
-            self.assertFalse(piUtils.coolingPumpActive)
-
-            # Subsequent stable readings must NOT reset the 8m wait timer
-            time.sleep(0.03)
-            piUtils.applyTemperatureControl(26.1, 26.0, tolerance=0.5, secondary_temp=26.0)
-
-            # After 8m (80ms) -> BOTH heating & cooling pumps turn ON while valves remain at 90%
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.heatingPumpActive and piUtils.coolingPumpActive, timeout=0.3)
-            )
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-
-            # After 1.5m (80ms) -> BOTH pumps turn OFF
-            self.assertTrue(
-                self.wait_for(lambda: not piUtils.heatingPumpActive and not piUtils.coolingPumpActive, timeout=0.3)
-            )
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
-
-            # Repeats again after another 8m (80ms)
-            self.assertTrue(
-                self.wait_for(lambda: piUtils.heatingPumpActive and piUtils.coolingPumpActive, timeout=0.3)
-            )
-
-            # Triggering cooling from 90% cancels the 90%-closed top-up cycle and transitions into the 50s open-window refill
-            for _ in range(3):
-                piUtils.applyTemperatureControl(28.5, 26.0, tolerance=0.5, secondary_temp=28.0)
-            self.assertEqual(piUtils.coolingValvePosition, 100)
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertTrue(piUtils.heatingPumpActive)
-            self.assertTrue(piUtils.coolingPumpActive)
-            self.assertTrue(piUtils._valve_open_refill_active)
-            self.assertFalse(piUtils._valve_90_pump_active)
-            self.assertIsNone(piUtils._valve_90_wait_timer)
-        finally:
-            piUtils.cancel_pump_timers()
-            piUtils.VALVE_90_PUMP_INTERVAL = orig_interval
-            piUtils.VALVE_90_PUMP_RUN_DURATION = orig_run
-
-    def test_adjusting_setpoint_during_initial_startup_keeps_valves_closed_and_pumps_off(self):
-        """
-        During initial startup heating tank adjustment (no startup tank refill),
-        adjusting the temperature or heating tank setpoint via API updates the setpoint,
-        keeps both pumps OFF and valves CLOSED (0%) until the heating tank reaches setpoint,
-        and allows the heater to activate after 3 consecutive low readings.
+        During initial startup heating tank adjustment when heating is required,
+        adjusting the main temperature setpoint via API keeps valves closed and allows
+        the heater to activate after 3 consecutive low readings below min(38, main_sp + 6).
         """
         try:
             client = self.app.test_client()
@@ -1170,22 +586,16 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertFalse(piUtils.heaterActive)
             self.assertTrue(piUtils.peltiersActive)
 
-            # User adjusts setpoints via web API during startup heating tank adjustment
-            res = client.post(
-                "/api/controls/sliders",
-                json={"temperature_setpoint": 25.0, "heating_tank_setpoint": 38.0},
-            )
+            res = client.post("/api/controls/sliders", json={"temperature_setpoint": 28.0})
             self.assertEqual(res.status_code, 200)
-            self.assertEqual(piUtils.heatingTankSetpoint, 38.0)
 
-            # 3 low readings activate heater while keeping heating/cooling valves CLOSED and pumps OFF
+            # Cold room (22C) and cold heating tank (25C < 34C) -> heater turns on, valves stay closed
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
-                    temperature=32.0,
-                    temp_setpoint=25.0,
-                    secondary_temp=30.0,
+                    temperature=22.0,
+                    temp_setpoint=28.0,
+                    room_temp=22.0,
                     heating_tank_temp=25.0,
-                    heating_tank_setpoint=38.0,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
@@ -1199,10 +609,10 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.cancel_pump_timers()
 
     # -------------------------------------------------------------------------
-    # 5. MAINTENANCE MODE JS PERCENTAGE VALVE CONTROLS
+    # 5. MAINTENANCE MODE JS BINARY VALVE CONTROLS
     # -------------------------------------------------------------------------
-    def test_maintenance_js_renders_and_sends_heating_cooling_valve_percentages(self):
-        """Verify maintenance.js renders Fully Closed/Slow Flow/Fully Open valve pills and sends numeric state payloads."""
+    def test_maintenance_js_renders_and_sends_binary_heating_cooling_valve_states(self):
+        """Verify maintenance.js renders Fully Closed/Fully Open valve pills (no 90% Slow Flow) and sends numeric 0/100 payloads."""
         maint_js_path = Path(__file__).resolve().parent.parent / "app" / "static" / "js" / "maintenance.js"
         node_script = """
 const fs = require("fs");
@@ -1237,8 +647,8 @@ function makeBtn(attrs = {}) {
 
 const heatPill = { textContent: "", classList: makeClassList() };
 const coolPill = { textContent: "", classList: makeClassList() };
-const heatBtns = [0, 90, 100].map((v) => makeBtn({ "data-maint-valve": "heating_valve", "data-maint-valve-value": String(v) }));
-const coolBtns = [0, 90, 100].map((v) => makeBtn({ "data-maint-valve": "cooling_valve", "data-maint-valve-value": String(v) }));
+const heatBtns = [0, 100].map((v) => makeBtn({ "data-maint-valve": "heating_valve", "data-maint-valve-value": String(v) }));
+const coolBtns = [0, 100].map((v) => makeBtn({ "data-maint-valve": "cooling_valve", "data-maint-valve-value": String(v) }));
 
 const posted = [];
 const fetchMock = async (url, opts) => {
@@ -1299,29 +709,20 @@ windowMock.HatcheryMaintenance.applyState({
   active: true,
   components: { heating_valve: 0, cooling_valve: 100, bleed_valve: 0 },
 });
-assert.strictEqual(heatPill.textContent, "Fully Closed");
+assert.strictEqual(heatPill.textContent, "Closed");
 assert.strictEqual(heatBtns[0].getAttribute("aria-pressed"), "true");
-assert.strictEqual(coolPill.textContent, "Fully Open");
-assert.strictEqual(coolBtns[2].getAttribute("aria-pressed"), "true");
+assert.strictEqual(coolPill.textContent, "Open");
+assert.strictEqual(coolBtns[1].getAttribute("aria-pressed"), "true");
 
-windowMock.HatcheryMaintenance.applyState({
-  active: true,
-  components: { heating_valve: 90, cooling_valve: 100, bleed_valve: 0 },
-});
-assert.strictEqual(heatPill.textContent, "Slow Flow");
-assert.strictEqual(heatBtns[1].getAttribute("aria-pressed"), "true");
-assert.strictEqual(coolPill.textContent, "Fully Open");
-assert.strictEqual(coolBtns[2].getAttribute("aria-pressed"), "true");
-
-// Click cooling valve Slow Flow (90) button -> sends numeric 90
-coolBtns[1].click();
+// Click cooling valve Fully Closed (0) button -> sends numeric 0
+coolBtns[0].click();
 setTimeout(() => {
   assert.strictEqual(posted.length, 1);
   assert.strictEqual(posted[0].url, "/api/maintenance/component");
   assert.strictEqual(posted[0].body.component, "cooling_valve");
-  assert.strictEqual(posted[0].body.state, 90);
+  assert.strictEqual(posted[0].body.state, 0);
   assert.strictEqual(typeof posted[0].body.state, "number");
-  console.log("MAINTENANCE_JS_VALVE_PERCENT_PASSED");
+  console.log("MAINTENANCE_JS_VALVE_BINARY_PASSED");
 }, 20);
 """
         proc = subprocess.run(
@@ -1330,7 +731,7 @@ setTimeout(() => {
             text=True,
         )
         self.assertEqual(proc.returncode, 0, f"Node test failed: {proc.stderr}\n{proc.stdout}")
-        self.assertIn("MAINTENANCE_JS_VALVE_PERCENT_PASSED", proc.stdout)
+        self.assertIn("MAINTENANCE_JS_VALVE_BINARY_PASSED", proc.stdout)
 
 
 if __name__ == "__main__":

@@ -103,7 +103,7 @@ SENSOR_METADATA = {
         "sim_range": (25.5, 27.5),
     },
     "mixing_temp": {
-        "name": "Mixing Tank Temperature (DS18B20)",
+        "name": "Room Temperature (DS18B20)",
         "unit": "°C",
         "min": 0.0,
         "max": 60.0,
@@ -138,6 +138,12 @@ SENSOR_ALIASES = {
     "temp_main": "temp",
     "main_tank_temp": "temp",
     "5": "mixing_temp",
+    "room_temp": "mixing_temp",
+    "temp_room": "mixing_temp",
+    "room": "mixing_temp",
+    "room_temperature": "mixing_temp",
+    "room_ds18b20": "mixing_temp",
+    "ds18b20_room": "mixing_temp",
     "mixing_temp": "mixing_temp",
     "temp_mixing": "mixing_temp",
     "mixing": "mixing_temp",
@@ -249,7 +255,7 @@ class CalibratedSensorReader:
                 detected_devices = ts.discover_w1_sensors()
 
                 if self.sensor_key == "mixing_temp":
-                    name = "Mixing Tank DS18B20"
+                    name = "Room Temp DS18B20"
                     expected_default = ts.MIXING_TANK_DEVICE_FILE
                     target_file = ts.resolve_mixing_tank_device_file(self.device_id)
                 elif self.sensor_key == "heating_temp":
@@ -686,7 +692,7 @@ def interactive_select_sensor() -> str:
     print("  2) Dissolved Oxygen [DO] (Channel 2)")
     print("  3) Salinity / EC (Channel 1, Temp Compensated)")
     print(f"  4) Temperature (Main Tank DS18B20){main_status}")
-    print(f"  5) Temperature (Mixing Tank DS18B20){mixing_status}")
+    print(f"  5) Room Temperature (DS18B20){mixing_status}")
     print(f"  6) Temperature (Heating Tank DS18B20){heating_status}")
     if detected:
         print(f"  --> 1-Wire device(s) online: {', '.join(detected)}")

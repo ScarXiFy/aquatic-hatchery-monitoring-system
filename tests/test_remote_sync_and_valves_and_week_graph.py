@@ -510,7 +510,6 @@ console.log("REMOTE_ADJUSTING_GAUGE_SYNC_PASSED");
 
             prev_sliders = {
                 "temperature_setpoint": 26.0,
-                "heating_tank_setpoint": 40.0,
                 "dissolved_oxygen_setpoint": 7.2,
                 "led_intensity": 1000.0,
             }
@@ -523,13 +522,11 @@ console.log("REMOTE_ADJUSTING_GAUGE_SYNC_PASSED");
             with patch.object(routes, "get_control_settings", side_effect=lambda: dict(saved_sliders)), \
                  patch.object(routes, "update_control_settings", side_effect=fake_update), \
                  patch.object(routes, "get_latest_reading", return_value={"temperature": 26.0, "dissolved_oxygen": 5.5}), \
-                 patch.object(routes.piUtils, "set_lux"), \
-                 patch.object(routes.piUtils, "set_heating_tank_setpoint"):
+                 patch.object(routes.piUtils, "set_lux"):
                 client = app.test_client()
-                # Change ONLY temperature_setpoint (while sending all 4 sliders like frontend does)
+                # Change ONLY temperature_setpoint (while sending all 3 sliders like frontend does)
                 resp = client.post("/api/controls/sliders", json={
                     "temperature_setpoint": 30.0,
-                    "heating_tank_setpoint": 40.0,
                     "dissolved_oxygen_setpoint": 7.2,
                     "led_intensity": 1000.0,
                 })

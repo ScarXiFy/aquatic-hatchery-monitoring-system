@@ -34,13 +34,10 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
         piUtils.reset_temperature_control_state()
         piUtils.heatingValveOpen = False
         piUtils.heatingValvePosition = 0
-        piUtils.heatingValve90Origin = None
         piUtils._last_synced_heating_valve_open = False
         piUtils.coolingValveOpen = False
         piUtils.coolingValvePosition = 0
-        piUtils.coolingValve90Origin = None
         piUtils._last_synced_cooling_valve_open = False
-        piUtils.heatingTankSetpoint = 40.0
 
     def tearDown(self):
         piUtils.cleanupGpio()
@@ -52,25 +49,27 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
     # 1. HEATING TANK SENSOR 3 CONSECUTIVE N/A -> HEATER LOCKOUT
     # -------------------------------------------------------------------------
     def test_heating_tank_3_consecutive_na_locks_out_heater_until_detected(self):
-        # Turn heater ON first via 3 valid low readings
+        # Activate heating mode with heating valve closed and turn heater ON via 3 valid low readings (< 30 + 6 = 36C)
+        piUtils._active_thermal_system = "heating"
+        piUtils.setHeatingValvePosition(0)
         for _ in range(3):
-            piUtils.applyHeatingTankControl(heating_tank_temp=30.0, setpoint=40.0)
+            piUtils.applyHeatingTankControl(heating_tank_temp=30.0, main_temp_setpoint=30.0)
         self.assertTrue(piUtils.heaterActive)
         self.assertFalse(piUtils.is_heating_tank_sensor_locked_out())
 
         # Reading 1 & 2 of N/A: heater turns OFF immediately, lockout not latched until 3rd N/A
-        piUtils.applyHeatingTankControl(heating_tank_temp=None, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=None, main_temp_setpoint=30.0)
         self.assertFalse(piUtils.heaterActive)
         self.assertEqual(piUtils._heating_tank_consecutive_na, 1)
         self.assertFalse(piUtils.is_heating_tank_sensor_locked_out())
 
-        piUtils.applyHeatingTankControl(heating_tank_temp=85.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=85.0, main_temp_setpoint=30.0)
         self.assertFalse(piUtils.heaterActive)
         self.assertEqual(piUtils._heating_tank_consecutive_na, 2)
         self.assertFalse(piUtils.is_heating_tank_sensor_locked_out())
 
         # Reading 3 of N/A: lockout latches
-        piUtils.applyHeatingTankControl(heating_tank_temp="N/A", setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp="N/A", main_temp_setpoint=30.0)
         self.assertFalse(piUtils.heaterActive)
         self.assertEqual(piUtils._heating_tank_consecutive_na, 3)
         self.assertTrue(piUtils.is_heating_tank_sensor_locked_out())
@@ -90,16 +89,13 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
             self.assertFalse(piUtils.heaterActive)
             mock_gpio.output.assert_called_with(piUtils.heatingSystemPin, mock_gpio.LOW)
 
-        # Updating setpoint or running more N/A control ticks must NOT unlock or enable heater
-        piUtils.set_heating_tank_setpoint(40.0)
-        self.assertTrue(piUtils.is_heating_tank_sensor_locked_out())
+        # Running more N/A control ticks must NOT unlock or enable heater
         for _ in range(5):
             piUtils.run_automated_control_cycle(
-                temperature=26.0,
-                temp_setpoint=26.0,
-                secondary_temp=26.0,
+                temperature=30.0,
+                temp_setpoint=30.0,
+                room_temp=22.0,
                 heating_tank_temp=None,
-                heating_tank_setpoint=40.0,
                 do_level=7.2,
                 do_setpoint=7.2,
             )
@@ -114,14 +110,16 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
         self.assertTrue(piUtils.is_heating_tank_sensor_locked_out())
 
         # Sensor detected again: valid low reading 1 & 2 still keep heater OFF (needs 3 valid low readings)
-        piUtils.applyHeatingTankControl(heating_tank_temp=30.0, setpoint=40.0)
+        piUtils._active_thermal_system = "heating"
+        piUtils.setHeatingValvePosition(0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=30.0, main_temp_setpoint=30.0)
         self.assertFalse(piUtils.is_heating_tank_sensor_locked_out())
         self.assertFalse(piUtils.heaterActive)
-        piUtils.applyHeatingTankControl(heating_tank_temp=30.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=30.0, main_temp_setpoint=30.0)
         self.assertFalse(piUtils.heaterActive)
 
         # 3rd consecutive valid low reading safely re-enables heater
-        piUtils.applyHeatingTankControl(heating_tank_temp=30.0, setpoint=40.0)
+        piUtils.applyHeatingTankControl(heating_tank_temp=30.0, main_temp_setpoint=30.0)
         self.assertTrue(piUtils.heaterActive)
 
     def test_heating_tank_na_during_startup_locks_out_heater(self):
@@ -131,11 +129,10 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
 
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
-                    temperature=26.0,
-                    temp_setpoint=26.0,
-                    secondary_temp=26.0,
+                    temperature=22.0,
+                    temp_setpoint=28.0,
+                    room_temp=22.0,
                     heating_tank_temp=None,
-                    heating_tank_setpoint=40.0,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
@@ -221,38 +218,34 @@ class TestSensorNASafetyAndStartupAerator(unittest.TestCase):
             self.assertFalse(piUtils.coolingSystemActive)
             self.assertIsNone(piUtils._valve_open_timer)
             self.assertIsNone(piUtils._valve_refill_timer)
-            self.assertIsNone(piUtils._valve_90_wait_timer)
-            self.assertIsNone(piUtils._valve_90_pump_stop_timer)
 
-            # Also test from stable 90%-closed state -> 3 consecutive N/A readings close both valves to 0%
+            # Recover with valid reading (opens cooling valve 100%) -> 3 consecutive 85.0C readings close both valves to 0%
             piUtils.run_automated_control_cycle(
                 temperature=26.0,
                 temp_setpoint=26.0,
-                secondary_temp=26.0,
-                heating_tank_temp=40.0,
-                heating_tank_setpoint=40.0,
+                room_temp=26.0,
+                heating_tank_temp=32.0,
                 do_level=7.2,
                 do_setpoint=7.2,
             )
             self.assertFalse(piUtils.is_main_temp_sensor_locked_out())
-            self.assertEqual(piUtils.heatingValvePosition, 90)
-            self.assertEqual(piUtils.coolingValvePosition, 90)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertEqual(piUtils.heatingValvePosition, 0)
 
             for _ in range(3):
                 piUtils.run_automated_control_cycle(
                     temperature=85.0,
                     temp_setpoint=26.0,
-                    secondary_temp=None,
-                    heating_tank_temp=40.0,
-                    heating_tank_setpoint=40.0,
+                    room_temp=None,
+                    heating_tank_temp=32.0,
                     do_level=7.2,
                     do_setpoint=7.2,
                 )
             self.assertTrue(piUtils.is_main_temp_sensor_locked_out())
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 0)
-            self.assertIsNone(piUtils._valve_90_wait_timer)
-            self.assertIsNone(piUtils._valve_90_pump_stop_timer)
+            self.assertIsNone(piUtils._valve_open_timer)
+            self.assertIsNone(piUtils._valve_refill_timer)
         finally:
             piUtils.cancel_pump_timers()
             piUtils.VALVE_OPEN_MAX_DURATION = orig_open

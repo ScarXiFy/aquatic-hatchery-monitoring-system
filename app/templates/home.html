@@ -73,11 +73,7 @@
             </article>
 
             <article class="gauge-card" data-metric-card="heating_tank_temperature">
-              <div class="circular-gauge" data-gauge="heating_tank_temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981; --setpoint-angle: 105deg; --setpoint-cos: -0.2588; --setpoint-sin: 0.9659;">
-                <div class="gauge-setpoint-arm" data-gauge-setpoint="heating_tank_temperature" aria-hidden="true">
-                  <span class="gauge-setpoint-line"></span>
-                </div>
-                <span class="gauge-setpoint-value" id="heating_tank_temperature-setpoint-value" title="Heating tank temperature setpoint">40&deg;C</span>
+              <div class="circular-gauge" data-gauge="heating_tank_temperature" style="--gauge-progress: 0deg; --gauge-color: #10b981;">
                 <div class="gauge-center">
                   <strong id="heating_tank_temperature-value">--</strong>
                   <span>&deg;C</span>
@@ -144,14 +140,6 @@
               <input data-control-slider="temperature_setpoint" type="range" min="15" max="35" value="26" step="1">
               <small>15&deg;C</small>
               <small>35&deg;C</small>
-            </label>
-
-            <label class="control-row">
-              <span class="control-label">Heating Tank Temperature</span>
-              <output id="heating_tank_setpoint-output">40&deg;C</output>
-              <input data-control-slider="heating_tank_setpoint" type="range" min="27" max="40" value="40" step="1">
-              <small id="heating_tank_setpoint-min">27&deg;C</small>
-              <small>40&deg;C</small>
             </label>
 
             <label class="control-row">
