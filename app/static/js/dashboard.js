@@ -6,8 +6,8 @@
       shortLabel: "Heating Tank",
       unit: "°C",
       color: "#f97316",
-      min: 20,
-      max: 45,
+      min: 21,
+      max: 40,
       decimals: 1,
     },
   };
@@ -553,6 +553,9 @@
   }
 
   function thresholdFor(metric) {
+    if (metric === "heating_tank_temperature") {
+      return null;
+    }
     return controlThresholdFor(metric) || thresholds.find((item) => item.metric === metric);
   }
 
@@ -562,10 +565,13 @@
     }
     const v = Number(value);
 
-    // Heating tank has no user setpoint; safety limit is 40°C
+    // Heating tank has no user setpoint; warning above 41°C, critical above 42°C
     if (metric === "heating_tank_temperature") {
-      if (v >= 40.0) {
+      if (v > 42.0) {
         return "critical";
+      }
+      if (v > 41.0) {
+        return "warning";
       }
       return "optimal";
     }
@@ -733,13 +739,23 @@
       return 0;
     }
 
+    const numericValue = Number(value);
+    if (Number.isNaN(numericValue)) {
+      return 0;
+    }
+
+    if (metric === "heating_tank_temperature") {
+      const gaugeMin = 21;
+      const gaugeMax = 40;
+      const ratio = (numericValue - gaugeMin) / (gaugeMax - gaugeMin);
+      return clamp(ratio, 0, 1) * 180;
+    }
+
     const threshold = thresholdFor(metric);
     const min = threshold ? Number(threshold.min_value) : Number(config.min);
     const max = threshold ? Number(threshold.max_value) : Number(config.max);
-    const numericValue = Number(value);
 
     if (
-      Number.isNaN(numericValue) ||
       Number.isNaN(min) ||
       Number.isNaN(max) ||
       max <= min
@@ -858,7 +874,11 @@
 
     const value = Number(rawValue);
     let state = conditionFor(metric, value);
-    if ((metric === "temperature" || metric === "heating_tank_temperature" || metric === "dissolved_oxygen") && isRateOfChangeAdjusting(metric, value)) {
+    if (
+      (metric === "temperature" || metric === "heating_tank_temperature" || metric === "dissolved_oxygen") &&
+      isRateOfChangeAdjusting(metric, value) &&
+      !(metric === "heating_tank_temperature" && (state === "warning" || state === "critical"))
+    ) {
       state = "adjusting";
     }
     valueElement.textContent = formatValue(metric, value, false);

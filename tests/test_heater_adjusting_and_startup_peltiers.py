@@ -451,11 +451,11 @@ class TestHeaterAdjustingAndStartupPeltiers(unittest.TestCase):
             routes.IS_SYSTEM_START.update(orig_start)
             routes.SETPOINT_ADJUSTING.update(orig_adj)
 
-    def test_dashboard_js_heating_tank_gauge_uses_derived_target_and_40c_critical_cap(self):
+    def test_dashboard_js_heating_tank_gauge_uses_derived_target_and_overtemp_thresholds(self):
         """
         In dashboard.js, without a heating_tank_setpoint slider:
         - Startup adjusting uses derived target min(38, temperature_setpoint + 6).
-        - Readings >= target clear startup adjusting and report Optimal (< 40C) or Critical (>= 40C).
+        - Readings >= target clear startup adjusting and report Optimal (<= 41C), Warning (> 41C), or Critical (> 42C).
         """
         js_script = r"""
 const fs = require("fs");
@@ -577,11 +577,15 @@ emitReading(34.0);
 const statusAt34 = emitReading(34.0);
 assert.strictEqual(statusAt34, "Optimal", `Expected Optimal at 34.0C, got ${statusAt34}`);
 
-// At 40.5C (>= 40C max safe limit) -> Critical
+// At 40.5C (<= 41C) -> Optimal; at 41.5C (> 41C) -> Warning; at 42.5C (> 42C) -> Critical
 const statusAt40_5 = emitReading(40.5);
-assert.strictEqual(statusAt40_5, "Critical", `Expected Critical at 40.5C, got ${statusAt40_5}`);
+assert.strictEqual(statusAt40_5, "Optimal", `Expected Optimal at 40.5C, got ${statusAt40_5}`);
+const statusAt41_5 = emitReading(41.5);
+assert.strictEqual(statusAt41_5, "Warning", `Expected Warning at 41.5C, got ${statusAt41_5}`);
+const statusAt42_5 = emitReading(42.5);
+assert.strictEqual(statusAt42_5, "Critical", `Expected Critical at 42.5C, got ${statusAt42_5}`);
 
-console.log(JSON.stringify({ statusAt28, statusAt34, statusAt40_5 }));
+console.log(JSON.stringify({ statusAt28, statusAt34, statusAt40_5, statusAt41_5, statusAt42_5 }));
 """
         proc = subprocess.run(
             ["node", "-e", js_script, str(ROOT / "app" / "static" / "js" / "dashboard.js")],
@@ -592,7 +596,9 @@ console.log(JSON.stringify({ statusAt28, statusAt34, statusAt40_5 }));
         res = json.loads(proc.stdout)
         self.assertEqual(res["statusAt28"], "Adjusting")
         self.assertEqual(res["statusAt34"], "Optimal")
-        self.assertEqual(res["statusAt40_5"], "Critical")
+        self.assertEqual(res["statusAt40_5"], "Optimal")
+        self.assertEqual(res["statusAt41_5"], "Warning")
+        self.assertEqual(res["statusAt42_5"], "Critical")
 
 
 if __name__ == "__main__":

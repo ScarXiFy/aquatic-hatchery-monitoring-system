@@ -516,6 +516,8 @@ def ensure_default_thresholds():
             """,
             (metric, limits[0], limits[1]),
         )
+    # Remove legacy heating_tank_temperature threshold row if present
+    db.execute("DELETE FROM thresholds WHERE metric = 'heating_tank_temperature'")
     db.commit()
 
 

@@ -79,6 +79,19 @@ class TestHeatingTankGauge(unittest.TestCase):
             self.assertNotIn("heating_tank_setpoint", post_data["sliders"])
             self.assertIn("heating_tank_temperature", post_data["adjusting_state"])
 
+            # Legacy heating_tank_temperature threshold row is cleaned up by /api/thresholds
+            with app.app_context():
+                from app.database import get_db
+                db = get_db()
+                db.execute(
+                    "INSERT OR REPLACE INTO thresholds (metric, min_value, max_value) VALUES ('heating_tank_temperature', 38.0, 38.0)"
+                )
+                db.commit()
+            thresh_resp = client.get("/api/thresholds")
+            self.assertEqual(thresh_resp.status_code, 200)
+            thresh_metrics = [item["metric"] for item in thresh_resp.get_json()["thresholds"]]
+            self.assertNotIn("heating_tank_temperature", thresh_metrics)
+
     def test_dashboard_js_heating_tank_gauge_display_logic(self):
         js_script = r"""
 const fs = require("fs");
@@ -157,7 +170,20 @@ const sandbox = {
   requestAnimationFrame: (fn) => fn(),
   cancelAnimationFrame: () => {},
   CustomEvent: function (name, opts) { this.type = name; this.detail = opts && opts.detail; },
-  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  sessionStorage: {
+    getItem: (key) => {
+      if (key === "hatchery:thresholds") {
+        return JSON.stringify([
+          { metric: "temperature", min_value: 26, max_value: 26 },
+          { metric: "heating_tank_temperature", min_value: 38, max_value: 38 },
+          { metric: "dissolved_oxygen", min_value: 7.2, max_value: 7.2 },
+        ]);
+      }
+      return null;
+    },
+    setItem: () => {},
+    removeItem: () => {},
+  },
   localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
   fetch: async () => ({ ok: false, json: async () => ({}) }),
   io: () => fakeSocket,
@@ -215,12 +241,20 @@ function emitReading(htTemp) {
 // 1. Null reading -> Waiting
 const waiting = emitReading(null);
 
-// 2. Normal readings below 40C (e.g. ambient 25.0C in cooling mode or 37.9C in heating mode) -> Optimal
+// 2. Fixed gauge range 21..40C (even with stale heating_tank_temperature threshold in storage)
+//    and Optimal status up to and including 41.0C
+const atMin = emitReading(21.0);
+const belowMin = emitReading(19.0);
+const atMid = emitReading(30.5);
 const optimalRoom = emitReading(25.0);
 const optimalWarm = emitReading(37.9);
+const optimalAt40 = emitReading(40.0);
+const optimalAt41 = emitReading(41.0);
 
-// 3. Safety threshold >= 40.0C -> Critical
-const criticalHigh = emitReading(40.0);
+// 3. Warning when > 41C (up to and including 42C) and Critical when > 42C
+const warningAt41_1 = emitReading(41.1);
+const warningAt42 = emitReading(42.0);
+const criticalAt42_1 = emitReading(42.1);
 
 // 4. Startup heating tank adjusting when server indicates heating_tank_temperature adjusting=true
 //    Clears to Optimal once >= min(38, main_sp + 6) (32.0C for main_sp 26C) for 3 consecutive readings
@@ -232,6 +266,8 @@ socketHandlers.controls_updated({
   adjusting_state: { temperature: true, heating_tank_temperature: true, dissolved_oxygen: false },
 });
 const adjustingBelowTarget = emitReading(29.0);
+const warningDuringAdjusting = emitReading(41.5);
+const criticalDuringAdjusting = emitReading(42.5);
 emitReading(31.9);
 emitReading(31.9);
 const stillAdjustingBelowTarget = emitReading(31.9);
@@ -241,10 +277,19 @@ const optimalAtDerivedTarget = emitReading(32.0);
 
 console.log(JSON.stringify({
   waiting,
+  atMin,
+  belowMin,
+  atMid,
   optimalRoom,
   optimalWarm,
-  criticalHigh,
+  optimalAt40,
+  optimalAt41,
+  warningAt41_1,
+  warningAt42,
+  criticalAt42_1,
   adjustingBelowTarget,
+  warningDuringAdjusting,
+  criticalDuringAdjusting,
   stillAdjustingBelowTarget,
   optimalAtDerivedTarget,
 }));
@@ -258,22 +303,53 @@ console.log(JSON.stringify({
         )
         res = json.loads(proc.stdout)
 
+        def parse_deg(deg_str):
+            self.assertTrue(deg_str.endswith("deg"), f"Expected deg value, got {deg_str}")
+            return float(deg_str[:-3])
+
         self.assertEqual(res["waiting"]["value"], "--")
         self.assertEqual(res["waiting"]["status"], "Waiting")
+
+        self.assertAlmostEqual(parse_deg(res["atMin"]["progress"]), 0.0, places=3)
+        self.assertAlmostEqual(parse_deg(res["belowMin"]["progress"]), 0.0, places=3)
+        self.assertAlmostEqual(parse_deg(res["atMid"]["progress"]), 90.0, places=3)
+        self.assertAlmostEqual(parse_deg(res["optimalRoom"]["progress"]), ((25.0 - 21.0) / 19.0) * 180.0, places=3)
+        self.assertAlmostEqual(parse_deg(res["optimalWarm"]["progress"]), ((37.9 - 21.0) / 19.0) * 180.0, places=3)
+        self.assertAlmostEqual(parse_deg(res["optimalAt40"]["progress"]), 180.0, places=3)
+        self.assertAlmostEqual(parse_deg(res["optimalAt41"]["progress"]), 180.0, places=3)
 
         self.assertEqual(res["optimalRoom"]["value"], "25.0")
         self.assertEqual(res["optimalRoom"]["status"], "Optimal")
         self.assertEqual(res["optimalRoom"]["color"], "#10b981")
-        self.assertNotEqual(res["optimalRoom"]["progress"], "0deg")
 
         self.assertEqual(res["optimalWarm"]["status"], "Optimal")
         self.assertEqual(res["optimalWarm"]["color"], "#10b981")
 
-        self.assertEqual(res["criticalHigh"]["status"], "Critical")
-        self.assertEqual(res["criticalHigh"]["color"], "#ef4444")
+        self.assertEqual(res["optimalAt40"]["status"], "Optimal")
+        self.assertEqual(res["optimalAt40"]["color"], "#10b981")
+
+        self.assertEqual(res["optimalAt41"]["status"], "Optimal")
+        self.assertEqual(res["optimalAt41"]["color"], "#10b981")
+
+        self.assertEqual(res["warningAt41_1"]["status"], "Warning")
+        self.assertEqual(res["warningAt41_1"]["color"], "#fbbf24")
+        self.assertIn("status-warning", res["warningAt41_1"]["classes"])
+        self.assertAlmostEqual(parse_deg(res["warningAt41_1"]["progress"]), 180.0, places=3)
+
+        self.assertEqual(res["warningAt42"]["status"], "Warning")
+        self.assertEqual(res["warningAt42"]["color"], "#fbbf24")
+
+        self.assertEqual(res["criticalAt42_1"]["status"], "Critical")
+        self.assertEqual(res["criticalAt42_1"]["color"], "#ef4444")
+        self.assertIn("status-critical", res["criticalAt42_1"]["classes"])
+        self.assertAlmostEqual(parse_deg(res["criticalAt42_1"]["progress"]), 180.0, places=3)
 
         self.assertEqual(res["adjustingBelowTarget"]["status"], "Adjusting")
         self.assertEqual(res["adjustingBelowTarget"]["color"], "#3b82f6")
+        self.assertEqual(res["warningDuringAdjusting"]["status"], "Warning")
+        self.assertEqual(res["warningDuringAdjusting"]["color"], "#fbbf24")
+        self.assertEqual(res["criticalDuringAdjusting"]["status"], "Critical")
+        self.assertEqual(res["criticalDuringAdjusting"]["color"], "#ef4444")
         self.assertEqual(res["stillAdjustingBelowTarget"]["status"], "Adjusting")
         self.assertEqual(res["stillAdjustingBelowTarget"]["color"], "#3b82f6")
 
