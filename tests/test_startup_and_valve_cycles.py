@@ -199,9 +199,9 @@ class TestStartupAndValveCycles(unittest.TestCase):
                 ],
             )
 
-            # 2. Main tank reaches setpoint (26.0C) -> switches to cooling valve continuously (heat 100->0, cool 0->100)
+            # 2. Main tank reaches cooling trigger (26.5C with tolerance=0.5) -> switches to cooling valve continuously (heat 100->0, cool 0->100)
             mock_step.reset_mock()
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=23.0)
+            piUtils.applyTemperatureControl(26.5, 26.0, tolerance=0.5, room_temp=23.0)
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertEqual(
@@ -338,8 +338,8 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertTrue(piUtils.peltiersActive)
 
-            # Main tank reaches setpoint (26.0C) while DO is still low (6.0 vs 7.2)
-            # Switches to cooling valve continuously (cooling=100%, heating=0%), startup waits for DO!
+            # Main tank reaches setpoint (26.0C) while DO is still low (6.0 vs 7.2):
+            # Main temp is ready, but heating valve stays OPEN until 26.2C (setpoint + 0.2C)
             piUtils.run_automated_control_cycle(
                 temperature=26.0,
                 temp_setpoint=26.0,
@@ -348,12 +348,24 @@ class TestStartupAndValveCycles(unittest.TestCase):
                 do_level=6.0,
                 do_setpoint=7.2,
             )
-            self.assertEqual(piUtils.heatingValvePosition, 0)
-            self.assertEqual(piUtils.coolingValvePosition, 100)
+            self.assertEqual(piUtils.heatingValvePosition, 100)
+            self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertTrue(piUtils._startup_main_temp_ready)
             self.assertFalse(piUtils._startup_do_ready)
             self.assertEqual(piUtils.startupPhase, piUtils.STARTUP_PHASE_MAIN_ADJUST)
             self.assertTrue(piUtils.peltiersActive)
+
+            # Once main tank reaches 26.2C (setpoint + 0.2C) -> switches to cooling valve continuously
+            piUtils.run_automated_control_cycle(
+                temperature=26.2,
+                temp_setpoint=26.0,
+                room_temp=22.0,
+                heating_tank_temp=33.0,
+                do_level=6.0,
+                do_setpoint=7.2,
+            )
+            self.assertEqual(piUtils.heatingValvePosition, 0)
+            self.assertEqual(piUtils.coolingValvePosition, 100)
 
             routes.update_adjusting_state_for_reading(
                 {"temperature": 26.0, "room_temperature": 22.0, "heating_tank_temperature": 33.0, "dissolved_oxygen": 6.0},
@@ -448,8 +460,8 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertTrue(self.wait_for(lambda: piUtils.heatingPumpActive, timeout=0.3))
             self.assertEqual(piUtils.heatingValvePosition, 0)
 
-            # Reach setpoint (26.0C) DURING Cycle 2 refill -> switches to cooling valve continuously
-            piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=22.0)
+            # Reach cooling trigger (26.5C with tolerance=0.5) DURING Cycle 2 refill -> switches to cooling valve continuously
+            piUtils.applyTemperatureControl(26.5, 26.0, tolerance=0.5, room_temp=22.0)
             self.assertEqual(piUtils._active_open_valve, "cooling")
             self.assertEqual(piUtils.heatingValvePosition, 0)
             self.assertEqual(piUtils.coolingValvePosition, 100)

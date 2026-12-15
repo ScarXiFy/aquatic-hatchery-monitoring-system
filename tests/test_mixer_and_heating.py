@@ -200,8 +200,8 @@ class TestMixerAndHeating(unittest.TestCase):
         self.assertFalse(piUtils.coolingValveOpen)
         self.assertTrue(piUtils.mixerActive)
 
-        # Temperature reaches setpoint = 26.0 -> heating valve closes, cooling valve opens continuously, mixer stays ON
-        piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=24.2)
+        # Temperature reaches setpoint + tolerance (26.5C) -> heating valve closes, cooling valve opens continuously, mixer stays ON
+        piUtils.applyTemperatureControl(26.5, 26.0, tolerance=0.5, room_temp=24.2)
         self.assertFalse(piUtils.heatingValveOpen)
         self.assertTrue(piUtils.coolingValveOpen)
         self.assertTrue(piUtils.mixerActive)

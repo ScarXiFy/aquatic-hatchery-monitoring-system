@@ -137,9 +137,9 @@ class TestMainValve(unittest.TestCase):
         self.assertTrue(piUtils.mainValveOpen)
         self.assertEqual(piUtils.last_temp_system, "heating")
 
-        # 2. Setpoint reached (26.0C) in heating mode -> switches to COOLING valve 100%, heating valve 0%
+        # 2. Cooling trigger reached (26.5C with tolerance=0.5) in heating mode -> switches to COOLING valve 100%, heating valve 0%
         piUtils.applyTemperatureControl(
-            temperature=26.0,
+            temperature=26.5,
             setpoint=26.0,
             tolerance=0.5,
             room_temp=24.0,

@@ -122,9 +122,9 @@ class TestCoolingFocusExtension(unittest.TestCase):
 
     def test_heating_system_switches_to_cooling_valve_at_setpoint_and_retriggers_at_minus_half(self):
         """
-        When heating system is activated (room temp <= setpoint - 0.5 for 3 readings):
-        - Heating valve stays 100% OPEN while main tank < setpoint (even at 25.6C, 25.9C).
-        - Once main tank reaches >= setpoint (26.0C), switches to cooling valve 100% OPEN continuously.
+        When heating system is activated (room temp <= setpoint - 0.2 for 3 readings):
+        - Heating valve stays 100% OPEN while main tank < setpoint + tolerance (even at 25.6C, 25.9C, 26.0C, 26.4C).
+        - Once main tank reaches >= setpoint + tolerance (26.5C with tolerance=0.5), switches to cooling valve 100% OPEN continuously.
         - Re-triggers heating valve 100% after 3 consecutive readings <= setpoint - 0.5 (25.5C).
         """
         for _ in range(3):
@@ -134,15 +134,15 @@ class TestCoolingFocusExtension(unittest.TestCase):
         self.assertEqual(piUtils.coolingValvePosition, 0)
         self.assertTrue(piUtils.heatingSystemActive)
 
-        # Still below setpoint (25.6C, 25.9C) -> heating valve stays 100% OPEN
-        for temp in (25.6, 25.9):
+        # Still below setpoint + tolerance (25.6C, 25.9C, 26.0C, 26.4C) -> heating valve stays 100% OPEN
+        for temp in (25.6, 25.9, 26.0, 26.4):
             piUtils.applyTemperatureControl(temp, 26.0, tolerance=0.5, room_temp=23.0)
             self.assertEqual(piUtils.heatingValvePosition, 100)
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertTrue(piUtils.heatingSystemActive)
 
-        # Reaches setpoint (26.0C) -> switches to cooling valve 100% OPEN continuously
-        piUtils.applyTemperatureControl(26.0, 26.0, tolerance=0.5, room_temp=23.0)
+        # Reaches setpoint + tolerance (26.5C) -> switches to cooling valve 100% OPEN continuously
+        piUtils.applyTemperatureControl(26.5, 26.0, tolerance=0.5, room_temp=23.0)
         self.assertEqual(piUtils.heatingValvePosition, 0)
         self.assertEqual(piUtils.coolingValvePosition, 100)
         self.assertEqual(piUtils._active_temp_control_mode, "heating_standby")
@@ -166,7 +166,7 @@ class TestCoolingFocusExtension(unittest.TestCase):
         for _ in range(3):
             piUtils.applyTemperatureControl(25.0, 28.0, tolerance=0.5, room_temp=25.0)
         self.assertEqual(piUtils.get_temperature_regulation_focus(), "heating")
-        piUtils.applyTemperatureControl(28.0, 28.0, tolerance=0.5, room_temp=25.0)
+        piUtils.applyTemperatureControl(28.5, 28.0, tolerance=0.5, room_temp=25.0)
         self.assertEqual(piUtils.heatingValvePosition, 0)
         self.assertEqual(piUtils.coolingValvePosition, 100)
 
@@ -198,8 +198,8 @@ class TestCoolingFocusExtension(unittest.TestCase):
         self.assertEqual(piUtils.heatingValvePosition, 100)
         self.assertEqual(piUtils.coolingValvePosition, 0)
 
-        # Heating switches to cooling valve at >= 29.0C
-        piUtils.applyTemperatureControl(29.0, 29.0, tolerance=0.5, room_temp=26.0)
+        # Heating switches to cooling valve at >= 29.5C (setpoint + tolerance)
+        piUtils.applyTemperatureControl(29.5, 29.0, tolerance=0.5, room_temp=26.0)
         self.assertEqual(piUtils.heatingValvePosition, 0)
         self.assertEqual(piUtils.coolingValvePosition, 100)
 

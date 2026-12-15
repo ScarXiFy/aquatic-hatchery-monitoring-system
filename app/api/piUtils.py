@@ -1884,14 +1884,14 @@ def applyTemperatureControl(
         * If room_temp is unavailable or within +-0.2C of setpoint -> falls back to main tank temp vs setpoint (+-0.2C for 3 readings).
     - Valve operation (binary 0% closed or 100% open only; whichever valve is open runs 50s open / 90s refill cycles):
       - When Heating System mode is active:
-        * If main tank temperature is not yet met (on mode entry `< setpoint`, or during standby `<= setpoint - 0.2` for 3 readings):
+        * If main tank temperature is below `setpoint + 0.2` (on mode entry `< setpoint + 0.2`, or during standby `<= setpoint - 0.2` for 3 readings):
           Heating valve OPENS (100%), cooling valve CLOSES (0%).
-        * Once setpoint is reached (`temperature >= setpoint`):
+        * Once `setpoint + 0.2` is reached (`temperature >= setpoint + 0.2`):
           Switches to COOLING valve OPEN (100%) continuously, heating valve CLOSED (0%).
       - When Cooling System mode is active:
-        * If main tank temperature is not yet met (on mode entry `> setpoint - 0.5`, or during standby `>= setpoint + 0.2` for 3 readings):
+        * If main tank temperature is at/above `setpoint + 0.2` (on mode entry `>= setpoint + 0.2`, or during standby `>= setpoint + 0.2` for 3 readings):
           Cooling valve OPENS (100%), heating valve CLOSES (0%).
-        * Once -0.5 from setpoint is reached (`temperature <= setpoint - 0.5`):
+        * Once -0.5 from setpoint is reached (`temperature <= setpoint - 0.5`), or on mode entry while `< setpoint + 0.2`:
           Switches to HEATING valve OPEN (100%) continuously, cooling valve CLOSED (0%).
     """
     global last_temp_system, _temp_consecutive_high, _temp_consecutive_low
@@ -2040,30 +2040,30 @@ def applyTemperatureControl(
         coolingSystem(False)
 
         if _active_temp_control_mode is None:
-            # First entry into heating mode: if main tank hasn't met setpoint yet, open heating valve;
-            # if setpoint is already met/exceeded, open cooling valve continuously.
-            if temp_rounded < setpoint_rounded:
+            # First entry into heating mode: keep heating valve open until main tank reaches setpoint + tolerance (+0.2C);
+            # only trigger cooling valve once temperature >= setpoint + tolerance.
+            if temp_rounded < high:
                 _active_temp_control_mode = "heating"
                 _set_active_open_valve("heating")
                 print(
-                    f"[CONTROL] Heating mode active & main tank below setpoint ({temperature}C < {setpoint}C) "
+                    f"[CONTROL] Heating mode active & main tank below cooling trigger ({temperature}C < {high}C) "
                     "- heating valve OPEN (100%), cooling valve CLOSED (0%)"
                 )
             else:
                 _active_temp_control_mode = "heating_standby"
                 _set_active_open_valve("cooling")
                 print(
-                    f"[CONTROL] Heating mode active & setpoint reached ({temperature}C >= {setpoint}C) "
+                    f"[CONTROL] Heating mode active & cooling trigger reached ({temperature}C >= {high}C) "
                     "- switching to cooling valve OPEN (100%) continuously, heating valve CLOSED (0%)"
                 )
         elif _active_temp_control_mode == "heating":
-            if temp_rounded >= setpoint_rounded:
-                # Setpoint reached -> switch continuously to cooling valve (100%), close heating valve (0%)
+            if temp_rounded >= high:
+                # Setpoint + tolerance (+0.2C) reached -> switch continuously to cooling valve (100%), close heating valve (0%)
                 _temp_consecutive_low = 0
                 _active_temp_control_mode = "heating_standby"
                 _set_active_open_valve("cooling")
                 print(
-                    f"[CONTROL] Heating mode setpoint reached ({temperature}C >= {setpoint}C) "
+                    f"[CONTROL] Heating mode cooling trigger reached ({temperature}C >= {high}C) "
                     "- switching to cooling valve OPEN (100%) continuously, heating valve CLOSED (0%)"
                 )
             else:
@@ -2097,21 +2097,21 @@ def applyTemperatureControl(
         coolingSystem(True)
 
         if _active_temp_control_mode is None:
-            # First entry into cooling mode: if main tank hasn't reached -0.5 from setpoint, open cooling valve;
-            # if already at/below -0.5 from setpoint, open heating valve continuously.
-            if temp_rounded > cooling_stop_low:
+            # First entry into cooling mode: only trigger cooling valve once main tank reaches >= setpoint + tolerance (+0.2C);
+            # while below that threshold, stay in cooling_standby (heating valve open, heater OFF) until >= setpoint + tolerance.
+            if temp_rounded >= high:
                 _active_temp_control_mode = "cooling"
                 _set_active_open_valve("cooling")
                 print(
-                    f"[CONTROL] Cooling mode active & main tank above -0.5C threshold ({temperature}C > {cooling_stop_low}C) "
+                    f"[CONTROL] Cooling mode active & main tank at/above cooling trigger ({temperature}C >= {high}C) "
                     "- cooling valve OPEN (100%), heating valve CLOSED (0%)"
                 )
             else:
                 _active_temp_control_mode = "cooling_standby"
                 _set_active_open_valve("heating")
                 print(
-                    f"[CONTROL] Cooling mode active & -0.5C threshold reached ({temperature}C <= {cooling_stop_low}C) "
-                    "- switching to heating valve OPEN (100%) continuously, cooling valve CLOSED (0%)"
+                    f"[CONTROL] Cooling mode active & main tank below cooling trigger ({temperature}C < {high}C) "
+                    f"- holding heating valve OPEN (100%) until >= {high}C, cooling valve CLOSED (0%)"
                 )
         elif _active_temp_control_mode == "cooling":
             if temp_rounded <= cooling_stop_low:
@@ -2423,7 +2423,7 @@ def run_automated_control_cycle(
                 if temp_val >= sp_val:
                     _startup_main_temp_ready = True
             elif _active_thermal_system == "cooling":
-                if temp_val <= cooling_stop_low:
+                if temp_val <= cooling_stop_low or _active_temp_control_mode == "cooling_standby":
                     _startup_main_temp_ready = True
             elif valve_low < temp_val < valve_high:
                 _startup_main_temp_ready = True
