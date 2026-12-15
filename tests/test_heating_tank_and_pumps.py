@@ -81,11 +81,11 @@ class TestHeatingTankAndPumps(unittest.TestCase):
         self.assertEqual(piUtils.coolingPumpPin, 0)
 
         self.assertEqual(piUtils.VALVE_OPEN_MAX_DURATION, 50.0)
-        self.assertEqual(piUtils.PUMP_REFILL_DURATION, 75.0)
+        self.assertEqual(piUtils.PUMP_REFILL_DURATION, 90.0)
         self.assertEqual(piUtils.HEATING_PUMP_START_DELAY, 50.0)
-        self.assertEqual(piUtils.HEATING_PUMP_RUN_DURATION, 75.0)
+        self.assertEqual(piUtils.HEATING_PUMP_RUN_DURATION, 90.0)
         self.assertEqual(piUtils.COOLING_PUMP_START_DELAY, 50.0)
-        self.assertEqual(piUtils.COOLING_PUMP_RUN_DURATION, 75.0)
+        self.assertEqual(piUtils.COOLING_PUMP_RUN_DURATION, 90.0)
         self.assertEqual(piUtils.HEATING_TANK_SETPOINT_OFFSET, 6.0)
         self.assertEqual(piUtils.HEATING_TANK_HARD_CUTOFF, 38.0)
         self.assertEqual(piUtils.HEATING_TANK_MAX_SAFE_TEMP, 40.0)
@@ -120,13 +120,13 @@ class TestHeatingTankAndPumps(unittest.TestCase):
             mock_gpio.output.assert_any_call(0, 1)
 
     # -------------------------------------------------------------------------
-    # 2. 50s VALVE-OPEN -> CLOSE -> 2m 15s REFILL PUMP -> REOPEN CYCLE
+    # 2. 50s VALVE-OPEN -> CLOSE -> 90s REFILL PUMP -> REOPEN CYCLE
     # -------------------------------------------------------------------------
     def test_heating_pump_activates_after_delay_and_deactivates_after_duration(self):
         """
         When heating valve stays open for VALVE_OPEN_MAX_DURATION (50s, shortened for test)
         without main tank reaching setpoint, it closes the heating valve, runs the heating tank
-        pump for PUMP_REFILL_DURATION (135s, shortened for test), turns off the pump, and reopens
+        pump for PUMP_REFILL_DURATION (90s, shortened for test), turns off the pump, and reopens
         the heating valve.
         """
         orig_open_max = piUtils.VALVE_OPEN_MAX_DURATION
@@ -163,7 +163,7 @@ class TestHeatingTankAndPumps(unittest.TestCase):
         """
         When cooling valve stays open for VALVE_OPEN_MAX_DURATION (50s, shortened for test)
         without main tank reaching setpoint, it closes the cooling valve, runs the cooling tank
-        pump for PUMP_REFILL_DURATION (135s, shortened for test), turns off the pump, and reopens
+        pump for PUMP_REFILL_DURATION (90s, shortened for test), turns off the pump, and reopens
         the cooling valve.
         """
         orig_open_max = piUtils.VALVE_OPEN_MAX_DURATION

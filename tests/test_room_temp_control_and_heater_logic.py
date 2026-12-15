@@ -500,7 +500,7 @@ class TestRoomTempControlAndHeaterLogic(unittest.TestCase):
             routes.IS_SYSTEM_START.update(orig_start)
 
     # -------------------------------------------------------------------------
-    # 7. 50s OPEN / 75s REFILL CYCLE APPLIES TO BOTH ACTIVE & SWITCHED OPPOSITE VALVE
+    # 7. 50s OPEN / 90s REFILL CYCLE APPLIES TO BOTH ACTIVE & SWITCHED OPPOSITE VALVE
     # -------------------------------------------------------------------------
     def test_refill_cycle_runs_for_switched_opposite_valve_too(self):
         orig_open = piUtils.VALVE_OPEN_MAX_DURATION
@@ -521,7 +521,7 @@ class TestRoomTempControlAndHeaterLogic(unittest.TestCase):
             self.assertTrue(self.wait_for(lambda: piUtils.coolingPumpActive and piUtils.coolingValvePosition == 0))
             self.assertEqual(piUtils.heatingValvePosition, 0)
 
-            # After 75s (0.08s) refill, cooling pump turns OFF and cooling valve reopens (100%)
+            # After 90s (0.08s) refill, cooling pump turns OFF and cooling valve reopens (100%)
             self.assertTrue(self.wait_for(lambda: (not piUtils.coolingPumpActive) and piUtils.coolingValvePosition == 100))
             self.assertEqual(piUtils.heatingValvePosition, 0)
         finally:

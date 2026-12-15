@@ -410,16 +410,16 @@ class TestStartupAndValveCycles(unittest.TestCase):
             piUtils.cancel_pump_timers()
 
     # -------------------------------------------------------------------------
-    # 3. 50s VALVE-OPEN -> CLOSE -> 75s REFILL -> REOPEN REPEAT & OPPOSITE-VALVE SWITCH
+    # 3. 50s VALVE-OPEN -> CLOSE -> 90s REFILL -> REOPEN REPEAT & OPPOSITE-VALVE SWITCH
     # -------------------------------------------------------------------------
     def test_valve_open_50s_refill_cycle_repeats_and_switches_opposite_valve_cleanly(self):
         """
         Verify:
         - Valve opens (100%), stays open for VALVE_OPEN_MAX_DURATION (50s -> 0.06s in test),
-        - Closes (0%), turns on pump for PUMP_REFILL_DURATION (75s -> 0.08s in test),
+        - Closes (0%), turns on pump for PUMP_REFILL_DURATION (90s -> 0.08s in test),
         - Turns off pump, reopens valve (100%) and REPEATS the cycle!
         - If main tank reaches setpoint DURING refill, once refill completes it switches cleanly
-          to opening the opposite (cooling) valve continuously (with its own 50s/75s refill cycle).
+          to opening the opposite (cooling) valve continuously (with its own 50s/90s refill cycle).
         """
         orig_open = piUtils.VALVE_OPEN_MAX_DURATION
         orig_refill = piUtils.PUMP_REFILL_DURATION
@@ -455,7 +455,7 @@ class TestStartupAndValveCycles(unittest.TestCase):
             self.assertEqual(piUtils.coolingValvePosition, 100)
             self.assertTrue(self.wait_for(lambda: not piUtils.heatingPumpActive, timeout=0.3))
             self.assertEqual(piUtils.heatingValvePosition, 0)
-            # Cooling valve also runs its own 50s/75s refill cycle while continuously open
+            # Cooling valve also runs its own 50s/90s refill cycle while continuously open
             self.assertTrue(self.wait_for(lambda: piUtils.coolingPumpActive, timeout=0.3))
             self.assertEqual(piUtils.coolingValvePosition, 0)
             self.assertTrue(self.wait_for(lambda: not piUtils.coolingPumpActive, timeout=0.3))

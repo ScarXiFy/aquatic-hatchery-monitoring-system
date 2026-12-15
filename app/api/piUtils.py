@@ -8,7 +8,7 @@ import threading
 # Timing configuration for mixing and water pump refill cycles
 MIXER_SHUTDOWN_DELAY = 10.0          # Run-on time in seconds for mixer after cooling/heating stops
 VALVE_OPEN_MAX_DURATION = 50.0       # Seconds valve stays open before closing to refill tank
-PUMP_REFILL_DURATION = 75.0          # Seconds refill pump runs after 50s valve open
+PUMP_REFILL_DURATION = 90.0          # Seconds refill pump runs after 50s valve open
 HEATING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
 HEATING_PUMP_RUN_DURATION = PUMP_REFILL_DURATION
 COOLING_PUMP_START_DELAY = VALVE_OPEN_MAX_DURATION
@@ -159,7 +159,7 @@ _startup_heating_tank_ready = False
 _startup_main_temp_ready = False
 _startup_do_ready = False
 
-# 50-second valve-open / 75-second tank-refill cycle state
+# 50-second valve-open / 90-second tank-refill cycle state
 _valve_open_timer = None
 _valve_refill_timer = None
 _valve_open_cycle_target = None  # "heating" or "cooling" or None
@@ -492,9 +492,9 @@ def _stop_valve_cycle(mode: str = None, stop_refill: bool = True):
 
 def _on_valve_refill_complete(mode: str):
     """
-    Called after PUMP_REFILL_DURATION (75s) of tank refilling:
+    Called after PUMP_REFILL_DURATION (90s) of tank refilling:
     Turns off the pump, then reopens whichever valve is designated as `_active_open_valve`
-    to continue the 50s open / 75s refill continuous circulation cycle.
+    to continue the 50s open / 90s refill continuous circulation cycle.
     """
     global _valve_refill_timer, _valve_refill_active, _valve_refill_deadline
     with _pump_lock:
@@ -533,7 +533,7 @@ def _on_valve_open_timeout(mode: str):
     """
     Called when the currently open heating/cooling valve has remained fully open for
     VALVE_OPEN_MAX_DURATION (50s):
-    Closes the valve fully (0%), turns ON the corresponding tank pump for PUMP_REFILL_DURATION (75s),
+    Closes the valve fully (0%), turns ON the corresponding tank pump for PUMP_REFILL_DURATION (90s),
     then turns the pump OFF and reopens the active valve to repeat continuously.
     """
     global _valve_open_timer, _valve_open_cycle_target, _valve_open_deadline
@@ -607,7 +607,7 @@ def _ensure_valve_open_cycle(mode: str, duration: float = None):
 def _set_active_open_valve(target_valve: str):
     """
     Designate `target_valve` ('heating' or 'cooling') as the single continuously open valve
-    (with 50s open / 75s refill pump cycling), ensuring the opposite valve is fully closed (0%).
+    (with 50s open / 90s refill pump cycling), ensuring the opposite valve is fully closed (0%).
     """
     global _active_open_valve
     if target_valve not in ("heating", "cooling"):
@@ -638,12 +638,12 @@ def _set_active_open_valve(target_valve: str):
 
 
 def _schedule_heating_pump_after_valve_open():
-    """Compatibility helper that starts the 50s open -> close -> 135s refill cycle for heating."""
+    """Compatibility helper that starts the 50s open -> close -> 90s refill cycle for heating."""
     _ensure_valve_open_cycle("heating")
 
 
 def _schedule_cooling_pump_after_valve_open():
-    """Compatibility helper that starts the 50s open -> close -> 135s refill cycle for cooling."""
+    """Compatibility helper that starts the 50s open -> close -> 90s refill cycle for cooling."""
     _ensure_valve_open_cycle("cooling")
 
 def setRpiMixer(active: bool):
@@ -1882,7 +1882,7 @@ def applyTemperatureControl(
         * room_temp <= setpoint - 0.2 for 3 readings -> Heating System mode.
         * room_temp >= setpoint + 0.2 for 3 readings -> Cooling System mode.
         * If room_temp is unavailable or within +-0.2C of setpoint -> falls back to main tank temp vs setpoint (+-0.2C for 3 readings).
-    - Valve operation (binary 0% closed or 100% open only; whichever valve is open runs 50s open / 75s refill cycles):
+    - Valve operation (binary 0% closed or 100% open only; whichever valve is open runs 50s open / 90s refill cycles):
       - When Heating System mode is active:
         * If main tank temperature is not yet met (on mode entry `< setpoint`, or during standby `<= setpoint - 0.2` for 3 readings):
           Heating valve OPENS (100%), cooling valve CLOSES (0%).
@@ -2303,7 +2303,7 @@ def run_automated_control_cycle(
       STARTUP_PHASE_MAIN_ADJUST.
     - During STARTUP_PHASE_MAIN_ADJUST and STARTUP_PHASE_RUNNING:
       1. Runs applyTemperatureControl (room temp vs main setpoint, binary 0%/100% valve switching,
-         50s open / 75s refill cycles).
+         50s open / 90s refill cycles).
       2. Runs applyHeatingTankControl (immersion heater enabled only when heating system active,
          heating valve closed, heating_tank_temp < min(38C, temp_setpoint + 6C) for 3 readings,
          immediate shutoff at >= 38C).

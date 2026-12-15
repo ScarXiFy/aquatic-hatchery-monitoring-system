@@ -256,7 +256,7 @@ class TestCoolingFocusExtension(unittest.TestCase):
 
     def test_cooling_refill_cycle_continues_until_minus_half_then_switches_to_heating_valve(self):
         """
-        During cooling, the 50s open -> close -> 75s refill -> reopen cycle continues
+        During cooling, the 50s open -> close -> 90s refill -> reopen cycle continues
         until main tank <= setpoint - 0.5, at which point it switches to heating valve 100%.
         """
         orig_open = piUtils.VALVE_OPEN_MAX_DURATION
